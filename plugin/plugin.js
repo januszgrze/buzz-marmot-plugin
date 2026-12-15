@@ -222,6 +222,15 @@ var INITIAL = Object.freeze({
   // Marmot account hex -> Buzz pubkey, from published bindings.
   directory: {}
 });
+function secretStoreError(daemon) {
+  const errors = daemon?.last_runtime_activity?.errors ?? [];
+  const found = errors.find((text) => /secret store is unavailable/i.test(text));
+  if (!found) return null;
+  return failure(
+    "secret_store_unavailable",
+    /secret service/i.test(found) ? "Your Marmot key is kept in the system keyring, which isn't available. Start or unlock a Secret Service keyring (GNOME Keyring or KWallet), then restart Buzz" : `Your Marmot key is kept in the system keychain, which isn't available: ${found}`
+  );
+}
 function createSession(host, home, store, hooks) {
   const wn = createRunner(host, home);
   const set = store.set;
@@ -271,9 +280,10 @@ function createSession(host, home, store, hooks) {
     if (stopped) return;
     if (!status.ok) return fail(status.error);
     let justStarted = false;
+    let started = null;
     if (!status.result.running) {
       set({ step: "Starting the Marmot daemon…" });
-      const started = await wn.run([
+      started = await wn.run([
         "daemon",
         "start",
         "--discovery-relays",
@@ -284,6 +294,11 @@ function createSession(host, home, store, hooks) {
       if (stopped) return;
       if (!started.ok) return fail(started.error);
       justStarted = true;
+    }
+    const locked = secretStoreError((started ?? status).result);
+    if (locked) {
+      await wn.run(["daemon", "stop"]);
+      return fail(locked.error);
     }
     set({ step: "Loading your Marmot account…" });
     const found = await findAccount();
@@ -1263,7 +1278,7 @@ function createNames(env) {
 
 // src/new-chat/new-chat.js
 function createNewChat(env) {
-  const { ctx, React, h, ui, store, activeCommunity, lookupBindings, noMarmotId, existingChat, pageTarget, useProfiles, personName, subtle, danger, pageStyle, feedbackStyle, Status, ToField } = env;
+  const { ctx, React, h, ui, store, activeCommunity, loadDirectory, lookupBindings, noMarmotId, existingChat, pageTarget, useProfiles, personName, subtle, danger, pageStyle, feedbackStyle, Status, ToField } = env;
   function NewChat({ state, relay }) {
     const [recipients, setRecipients] = React.useState([]);
     const [typed, setTyped] = React.useState(false);
@@ -1279,6 +1294,10 @@ function createNewChat(env) {
     );
     const accounts = recipients.map((person) => person.marmot ? person.pubkey : marmotOf.get(person.pubkey));
     const continuing = recipients.length && accounts.every(Boolean) ? existingChat(accounts, activeCommunity()) : null;
+    const unknown = accounts.some((account) => !account);
+    React.useEffect(() => {
+      if (unknown) void loadDirectory();
+    }, [unknown, recipients]);
     React.useEffect(() => setError(null), [recipients]);
     const send = async (draft) => {
       const content = (draft?.text ?? "").trim();

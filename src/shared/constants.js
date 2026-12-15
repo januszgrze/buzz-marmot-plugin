@@ -12,7 +12,8 @@ export const HOME_ROOT = "~/.buzz-marmot";
 export const RELAY_SET = MARMOT_RELAYS.map((url) =>
   url.replace(/^wss?:\/\//, "").replace(/[^a-z0-9.-]+/gi, "_"),
 ).join("+");
-// Account keys live in the macOS login keychain, one service per home
+// Account keys live in the system keychain (the macOS login keychain, or the
+// Secret Service keyring on Linux), one service per home
 // (`buzz-marmot.<home id>`), so two Buzz identities never share an entry.
 export const KEYCHAIN_SERVICE_PREFIX = "buzz-marmot.";
 export const ENV = Object.freeze({

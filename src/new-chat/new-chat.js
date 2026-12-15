@@ -3,7 +3,7 @@ import { shortKey } from "../shared/format.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createNewChat(env) {
-  const { ctx, React, h, ui, store, activeCommunity, lookupBindings, noMarmotId, existingChat, pageTarget, useProfiles, personName, subtle, danger, pageStyle, feedbackStyle, Status, ToField } = env;
+  const { ctx, React, h, ui, store, activeCommunity, loadDirectory, lookupBindings, noMarmotId, existingChat, pageTarget, useProfiles, personName, subtle, danger, pageStyle, feedbackStyle, Status, ToField } = env;
 
   /** Buzz's New message view, whose first message creates the encrypted group. */
   function NewChat({ state, relay }) {
@@ -24,6 +24,12 @@ export function createNewChat(env) {
     const accounts = recipients.map((person) => (person.marmot ? person.pubkey : marmotOf.get(person.pubkey)));
     const continuing =
       recipients.length && accounts.every(Boolean) ? existingChat(accounts, activeCommunity()) : null;
+    // A person found by a binding newer than the last directory poll: reload
+    // it now, so the continue note doesn't wait for the next poll.
+    const unknown = accounts.some((account) => !account);
+    React.useEffect(() => {
+      if (unknown) void loadDirectory();
+    }, [unknown, recipients]);
     // An error names the people it was about; new recipients clear it.
     React.useEffect(() => setError(null), [recipients]);
     const send = async (draft) => {

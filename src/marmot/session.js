@@ -24,6 +24,20 @@ export const INITIAL = Object.freeze({
   directory: {},
 });
 
+/** A daemon without its secret store still starts, and then fails every
+ * account command with an unrelated error; report the real cause. */
+function secretStoreError(daemon) {
+  const errors = daemon?.last_runtime_activity?.errors ?? [];
+  const found = errors.find((text) => /secret store is unavailable/i.test(text));
+  if (!found) return null;
+  return failure(
+    "secret_store_unavailable",
+    /secret service/i.test(found)
+      ? "Your Marmot key is kept in the system keyring, which isn't available. Start or unlock a Secret Service keyring (GNOME Keyring or KWallet), then restart Buzz"
+      : `Your Marmot key is kept in the system keychain, which isn't available: ${found}`,
+  );
+}
+
 /** Owns one identity's daemon, account, feeds and polling. */
 export function createSession(host, home, store, hooks) {
   const wn = createRunner(host, home);
@@ -81,9 +95,10 @@ export function createSession(host, home, store, hooks) {
     if (stopped) return;
     if (!status.ok) return fail(status.error);
     let justStarted = false;
+    let started = null;
     if (!status.result.running) {
       set({ step: "Starting the Marmot daemon…" });
-      const started = await wn.run([
+      started = await wn.run([
         "daemon",
         "start",
         "--discovery-relays",
@@ -94,6 +109,12 @@ export function createSession(host, home, store, hooks) {
       if (stopped) return;
       if (!started.ok) return fail(started.error);
       justStarted = true;
+    }
+    const locked = secretStoreError((started ?? status).result);
+    if (locked) {
+      // The daemon outlives Buzz; stop it so the next start tries the keyring again.
+      await wn.run(["daemon", "stop"]);
+      return fail(locked.error);
     }
     set({ step: "Loading your Marmot account…" });
     const found = await findAccount();
