@@ -1,0 +1,66 @@
+// Buzz surfaces beyond the page: search, the quick view, the Dock count, OS
+// notifications, the account menu, and the conversation header's chat menu.
+import { log, sleep } from "./config.mjs";
+import { navigate, openRow, rows, surfaces, toasts } from "./buzz.mjs";
+import { byText, click, setInput, waitFor } from "./assert.mjs";
+import { peer } from "./wn.mjs";
+
+const chatMenu = () => document.querySelector("header .panel-header-actions button[aria-label$=' options']");
+const menuItem = (label) =>
+  [...document.querySelectorAll("[role=menu] [role=menuitem]")].find((el) => el.textContent === label);
+async function choose(label) {
+  click(await waitFor("the chat menu", chatMenu, 10_000));
+  const item = await waitFor(`the ${label} item`, () => menuItem(label), 5_000);
+  click(item);
+}
+const alertsFor = (group) => surfaces.notifications.filter((n) => n.target.route?.chat === group);
+
+/** Checks the surfaces against the accepted chat `peerGroup`. */
+export async function checkSurfaces(peerGroup) {
+  const [search] = surfaces.searches;
+  const found = await search.search({ query: "peer", scope: { kind: "community" }, limit: 5, signal: new AbortController().signal });
+  const hit = found.items.find((item) => item.id === peerGroup);
+  if (!hit || hit.target.route?.chat !== peerGroup || hit.target.scope?.kind !== "community")
+    throw new Error(`search for "peer": ${JSON.stringify(found.items)}`);
+  if (!surfaces.quickViews.length || !surfaces.shortcuts.some((s) => s.id === "jump-to-chat"))
+    throw new Error("no quick view and shortcut to jump to a chat");
+  if (!surfaces.accountActions.some((a) => a.id === "marmot-id")) throw new Error("no Marmot ID account action");
+  if (surfaces.notices.length) throw new Error(`a setup notice while chats work: ${surfaces.notices[0].title}`);
+  log("search finds the chat; quick view, shortcut and account action registered");
+
+  // A message to a chat that isn't open: an OS notification and the Dock count.
+  navigate({ new: true });
+  const [dock] = surfaces.dockBadges;
+  const before = alertsFor(peerGroup).length;
+  peer("messages", "send", "--group", peerGroup, "secret words for the notification");
+  const alert = await waitFor("an OS notification", () => alertsFor(peerGroup)[before], 60_000);
+  if (/secret words/.test(`${alert.title} ${alert.body}`)) throw new Error("the notification shows message text");
+  await waitFor("the Dock count", () => dock.count(() => true) > 0, 10_000);
+  if (dock.count(() => false) !== 0) throw new Error("the Dock count ignores Buzz's notification settings");
+  log("notification:", alert.title, "|", alert.body, "| Dock count", dock.count(() => true));
+
+  // The header's chat menu: rename, then mute (which silences notifications).
+  openRow(peerGroup);
+  await choose("Rename…");
+  const input = await waitFor("the rename field", () => document.querySelector("[role=dialog] input"), 5_000);
+  setInput(input, "Renamed from Buzz");
+  document.querySelector("[role=dialog] form").requestSubmit();
+  await waitFor("the renamed row", () => rows().find((row) => row.id === peerGroup)?.label === "Renamed from Buzz", 60_000);
+  await waitFor("the peer to see the new name", () => peer("chats", "list").chats?.some((c) => c.group_id === peerGroup && c.profile?.name === "Renamed from Buzz"), 60_000);
+  log("renamed from the header menu; peer sees", "Renamed from Buzz");
+
+  await choose("Until I turn it back on");
+  await waitFor("the mute toast", () => toasts.some((t) => /^Muted/.test(t.message)), 30_000);
+  navigate({ new: true });
+  const muted = alertsFor(peerGroup).length;
+  peer("messages", "send", "--group", peerGroup, "while muted");
+  await waitFor("the muted message to arrive", () => rows().find((row) => row.id === peerGroup)?.icon?.props?.unread, 60_000);
+  await sleep(1_000);
+  if (alertsFor(peerGroup).length !== muted) throw new Error("a muted chat still notified");
+  if (dock.count(() => true) !== 0) throw new Error("a muted chat still counts on the Dock");
+  openRow(peerGroup);
+  await choose("Unmute notifications");
+  await waitFor("the unmute toast", () => toasts.some((t) => /^Unmuted/.test(t.message)), 30_000);
+  log("muted from the header menu: no notification, no Dock count; unmuted again");
+  if (byText("button", "Leave")) throw new Error("a confirm dialog stayed open");
+}

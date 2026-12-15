@@ -3,7 +3,7 @@ import { PLUGIN_REPO_URL } from "../shared/constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createHeader(env) {
-  const { React, h, ui, Svg, AvatarStack, Button, subtle } = env;
+  const { React, h, ui, kit, Svg, AvatarStack, Badge, Button, subtle } = env;
 
   /** ChannelHeaderIdentity: member avatars, then the name. */
   function Identity({ title, people }) {
@@ -42,6 +42,7 @@ export function createHeader(env) {
         },
         title,
       ),
+      h(Badge, null, "Encrypted"),
     );
   }
 
@@ -54,12 +55,50 @@ export function createHeader(env) {
       h("path", { d: "M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M12 9h.01M11 12h1v4h1" }),
     );
 
+  const INFO_LINES = [
+    "These chats are end-to-end encrypted with Marmot (MLS over Nostr), using MDK. Messages travel through Marmot relays, not the Buzz relay.",
+    "It’s experimental: expect rough edges, and don’t rely on it for anything critical yet.",
+    "Please don’t use Forward on encrypted messages. It sends them again as plain text.",
+  ];
+
+  function Contribute({ relay }) {
+    const Markdown = ui.Markdown;
+    const contribute = `[Contribute on GitHub](${PLUGIN_REPO_URL})`;
+    return h(
+      "div",
+      { className: "text-body-sm", "data-testid": "marmot-contribute" },
+      Markdown
+        ? h(Markdown, { content: contribute, session: relay ?? undefined })
+        : h("a", { href: PLUGIN_REPO_URL, target: "_blank", rel: "noreferrer" }, "Contribute on GitHub"),
+    );
+  }
+
+  /** The header's ⓘ: Buzz's Popover on its own icon trigger. */
+  function InfoButton({ relay }) {
+    const Popover = kit()?.Popover;
+    if (!Popover) return h(FallbackInfoButton, { relay });
+    return h(
+      "span",
+      { "data-testid": "marmot-info", style: { display: "inline-flex" } },
+      h(
+        Popover,
+        { "aria-label": INFO_LABEL, icon: h(InfoIcon), title: INFO_TITLE, align: "end" },
+        h(
+          "div",
+          { style: { display: "grid", gap: "var(--space-2)" } },
+          INFO_LINES.map((text) => h("p", { key: text, className: "text-body-sm", style: { margin: 0, ...subtle } }, text)),
+          h(Contribute, { relay }),
+        ),
+      ),
+    );
+  }
+
   /**
-   * The header's ⓘ: the host Button as DM header IconButtons render it (ghost,
+   * Older hosts without `ui.Popover`: the host Button as DM header IconButtons render it (ghost,
    * toolbar size; IconButton is not offered to plugins, so its data-icon-*
    * attributes are added here), opening a popover in Buzz's popover markup.
    */
-  function InfoButton({ relay }) {
+  function FallbackInfoButton({ relay }) {
     const [open, setOpen] = React.useState(false);
     const [closing, setClosing] = React.useState(false);
     const [settled, setSettled] = React.useState(false);
@@ -106,8 +145,6 @@ export function createHeader(env) {
         document.removeEventListener("keydown", keydown, true);
       };
     }, [open, closing, close]);
-    const Markdown = ui.Markdown;
-    const contribute = `[Contribute on GitHub](${PLUGIN_REPO_URL})`;
     return h(
       "span",
       { ref: wrap, "data-testid": "marmot-info", style: { position: "relative", display: "inline-flex" } },
@@ -148,20 +185,10 @@ export function createHeader(env) {
             },
           },
           h("h2", { id: titleId, className: "buzz-popover-title text-label", style: { margin: 0 } }, INFO_TITLE),
-          ...[
-            "These chats are end-to-end encrypted with Marmot (MLS over Nostr), using MDK. Messages travel through Marmot relays, not the Buzz relay.",
-            "It’s experimental: expect rough edges, and don’t rely on it for anything critical yet.",
-            "Please don’t use Forward on encrypted messages. It sends them again as plain text.",
-          ].map((text) =>
+          ...INFO_LINES.map((text) =>
             h("p", { key: text, className: "buzz-popover-description text-body-sm", style: { margin: 0, ...subtle } }, text),
           ),
-          h(
-            "div",
-            { className: "text-body-sm", "data-testid": "marmot-contribute" },
-            Markdown
-              ? h(Markdown, { content: contribute, session: relay ?? undefined })
-              : h("a", { href: PLUGIN_REPO_URL, target: "_blank", rel: "noreferrer" }, "Contribute on GitHub"),
-          ),
+          h(Contribute, { relay }),
         ),
     );
   }

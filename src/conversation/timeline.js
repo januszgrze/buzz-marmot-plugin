@@ -3,7 +3,7 @@ import { STACK_SECONDS } from "../shared/constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createTimeline(env) {
-  const { React, h, ui, viewer, Button, subtle, danger } = env;
+  const { React, h, ui, viewer, Button, Loading, Confirm, subtle, danger } = env;
 
   // ---- conversation: Buzz's DM / group view ----------------------------------
 
@@ -11,6 +11,7 @@ export function createTimeline(env) {
   function Invite({ chat }) {
     const [busy, setBusy] = React.useState(null);
     const [error, setError] = React.useState(null);
+    const [asking, setAsking] = React.useState(false);
     const act = async (kind) => {
       setBusy(kind);
       setError(null);
@@ -50,8 +51,22 @@ export function createTimeline(env) {
         },
         "Accept",
       ),
-      h(Button, { disabled: !!busy, onClick: () => act("decline") }, "Decline"),
+      h(
+        Button,
+        { disabled: !!busy, onClick: () => (env.kit()?.Dialog ? setAsking(true) : act("decline")) },
+        "Decline",
+      ),
       error && h("p", { role: "alert", style: { ...danger, flexBasis: "100%" } }, error),
+      asking &&
+        h(Confirm, {
+          ask: {
+            title: "Decline this invite?",
+            description: "You won't join the chat, and someone has to invite you again.",
+            action: "Decline",
+            run: () => env.session?.decline(chat.id) ?? "Marmot is not ready yet.",
+          },
+          onClose: () => setAsking(false),
+        }),
     );
   }
 
@@ -105,12 +120,7 @@ export function createTimeline(env) {
           minHeight: "var(--space-4)",
         },
       }),
-      loading &&
-        h(
-          "p",
-          { role: "status", className: "text-body-sm", style: { ...subtle, textAlign: "center" } },
-          "Loading messages…",
-        ),
+      loading && h(Loading, { label: "Loading messages…", style: { textAlign: "center" } }),
       !loading &&
         !rows.length &&
         h("div", { style: { paddingBlock: "var(--space-panel-inset)" } }, empty),

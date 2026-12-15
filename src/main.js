@@ -29,6 +29,11 @@ import { createSettings } from "./settings/settings.js";
 import { createStore } from "./shared/store.js";
 import { createTimeline } from "./conversation/timeline.js";
 import { createToField } from "./new-chat/to-field.js";
+import { createChatActions } from "./conversation/chat-actions.js";
+import { createEntries } from "./surfaces/entries.js";
+import { createAlerts } from "./surfaces/alerts.js";
+import { createJump } from "./surfaces/jump.js";
+import { createAccount } from "./surfaces/account.js";
 import { createUi } from "./shared/ui.js";
 
 export const inject = [
@@ -62,6 +67,8 @@ export function apply(ctx) {
     createHooks,
     createNames,
     createUi,
+    createChatActions,
+    createEntries,
     createToField,
     createNewChat,
     createTimeline,
@@ -72,6 +79,9 @@ export function apply(ctx) {
     createSettings,
     createRowIcon,
     createSection,
+    createAlerts,
+    createJump,
+    createAccount,
   ])
     Object.assign(env, create(env));
 }

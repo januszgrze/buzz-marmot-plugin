@@ -244,7 +244,7 @@ function createSession(host, home, store, hooks) {
     const found = listed.result.accounts.find((a) => a.local_signing);
     return { ok: true, result: found ?? null };
   }
-  async function createAccount() {
+  async function createAccount2() {
     let last = null;
     for (let attempt = 0; attempt < CREATE_ATTEMPTS; attempt++) {
       const created = await wn.run(["create-identity"]);
@@ -293,7 +293,7 @@ function createSession(host, home, store, hooks) {
     if (!summary) {
       set({ step: "Creating your Marmot account…" });
       if (justStarted) await sleep(RELAY_SETTLE_MS);
-      const created = await createAccount();
+      const created = await createAccount2();
       if (stopped) return;
       if (!created.ok) return fail(created.error);
       summary = created.result;
@@ -475,6 +475,22 @@ function createSession(host, home, store, hooks) {
     await refresh();
     return null;
   }
+  async function manage(args, after) {
+    if (!account() || stopped) return "Marmot is not ready yet.";
+    const done = await wn.run(as(...args));
+    if (!done.ok) return errorText(done.error);
+    after?.();
+    await refresh();
+    return null;
+  }
+  const rename = (groupId, name) => manage(["groups", "rename", groupId, name]);
+  const mute = (groupId, duration) => manage(["chats", "mute", groupId, duration]);
+  const unmute = (groupId) => manage(["chats", "unmute", groupId]);
+  const leaveOrArchive = (args, groupId) => manage(args, () => {
+    if (store.get().selected === groupId) set({ selected: null });
+  });
+  const archive = (groupId) => leaveOrArchive(["chats", "archive", groupId], groupId);
+  const leave = (groupId) => leaveOrArchive(["groups", "leave", groupId], groupId);
   async function createChat(name, members, community) {
     const created = await wn.run(
       as(
@@ -516,7 +532,12 @@ function createSession(host, home, store, hooks) {
     accept,
     decline,
     createChat,
-    checkKey
+    checkKey,
+    rename,
+    mute,
+    unmute,
+    archive,
+    leave
   };
 }
 
@@ -817,7 +838,7 @@ function createCommunity(env) {
 
 // src/conversation/conversation.js
 function createConversation(env) {
-  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton } = env;
+  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu } = env;
   function Conversation({ state, chat, relay }) {
     const messages = state.messages[chat.id];
     const me = viewer();
@@ -910,7 +931,13 @@ function createConversation(env) {
           select: () => {
           },
           identity: h(Identity, { title, people }),
-          actions: h(InfoButton, { relay }),
+          actions: h(
+            React.Fragment,
+            null,
+            h(MembersButton, { people, me }),
+            h(InfoButton, { relay }),
+            h(ChatMenu, { chat, title, invited })
+          ),
           items: [
             {
               id: "conversation",
@@ -928,7 +955,7 @@ function createConversation(env) {
 
 // src/conversation/header.js
 function createHeader(env) {
-  const { React, h, ui, Svg, AvatarStack, Button, subtle } = env;
+  const { React, h, ui, kit, Svg, AvatarStack, Badge, Button, subtle } = env;
   function Identity({ title, people }) {
     return h(
       "span",
@@ -964,7 +991,8 @@ function createHeader(env) {
           }
         },
         title
-      )
+      ),
+      h(Badge, null, "Encrypted")
     );
   }
   const INFO_TITLE = "Encrypted messages (experimental)";
@@ -974,7 +1002,39 @@ function createHeader(env) {
     { size: 16 },
     h("path", { d: "M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M12 9h.01M11 12h1v4h1" })
   );
+  const INFO_LINES = [
+    "These chats are end-to-end encrypted with Marmot (MLS over Nostr), using MDK. Messages travel through Marmot relays, not the Buzz relay.",
+    "It’s experimental: expect rough edges, and don’t rely on it for anything critical yet.",
+    "Please don’t use Forward on encrypted messages. It sends them again as plain text."
+  ];
+  function Contribute({ relay }) {
+    const Markdown = ui.Markdown;
+    const contribute = `[Contribute on GitHub](${PLUGIN_REPO_URL})`;
+    return h(
+      "div",
+      { className: "text-body-sm", "data-testid": "marmot-contribute" },
+      Markdown ? h(Markdown, { content: contribute, session: relay ?? void 0 }) : h("a", { href: PLUGIN_REPO_URL, target: "_blank", rel: "noreferrer" }, "Contribute on GitHub")
+    );
+  }
   function InfoButton({ relay }) {
+    const Popover = kit()?.Popover;
+    if (!Popover) return h(FallbackInfoButton, { relay });
+    return h(
+      "span",
+      { "data-testid": "marmot-info", style: { display: "inline-flex" } },
+      h(
+        Popover,
+        { "aria-label": INFO_LABEL, icon: h(InfoIcon), title: INFO_TITLE, align: "end" },
+        h(
+          "div",
+          { style: { display: "grid", gap: "var(--space-2)" } },
+          INFO_LINES.map((text) => h("p", { key: text, className: "text-body-sm", style: { margin: 0, ...subtle } }, text)),
+          h(Contribute, { relay })
+        )
+      )
+    );
+  }
+  function FallbackInfoButton({ relay }) {
     const [open, setOpen] = React.useState(false);
     const [closing, setClosing] = React.useState(false);
     const [settled, setSettled] = React.useState(false);
@@ -1021,8 +1081,6 @@ function createHeader(env) {
         document.removeEventListener("keydown", keydown, true);
       };
     }, [open, closing, close]);
-    const Markdown = ui.Markdown;
-    const contribute = `[Contribute on GitHub](${PLUGIN_REPO_URL})`;
     return h(
       "span",
       { ref: wrap, "data-testid": "marmot-info", style: { position: "relative", display: "inline-flex" } },
@@ -1062,18 +1120,10 @@ function createHeader(env) {
           }
         },
         h("h2", { id: titleId, className: "buzz-popover-title text-label", style: { margin: 0 } }, INFO_TITLE),
-        ...[
-          "These chats are end-to-end encrypted with Marmot (MLS over Nostr), using MDK. Messages travel through Marmot relays, not the Buzz relay.",
-          "It’s experimental: expect rough edges, and don’t rely on it for anything critical yet.",
-          "Please don’t use Forward on encrypted messages. It sends them again as plain text."
-        ].map(
+        ...INFO_LINES.map(
           (text) => h("p", { key: text, className: "buzz-popover-description text-body-sm", style: { margin: 0, ...subtle } }, text)
         ),
-        h(
-          "div",
-          { className: "text-body-sm", "data-testid": "marmot-contribute" },
-          Markdown ? h(Markdown, { content: contribute, session: relay ?? void 0 }) : h("a", { href: PLUGIN_REPO_URL, target: "_blank", rel: "noreferrer" }, "Contribute on GitHub")
-        )
+        h(Contribute, { relay })
       )
     );
   }
@@ -1109,8 +1159,14 @@ function createHooks(env) {
     }, [profiles, wanted]);
     return map;
   }
-  async function copy(text) {
+  async function copy(text, done) {
     await navigator.clipboard?.writeText(text);
+    if (done) {
+      try {
+        ctx.reflect.get("ui")?.toast?.({ message: done, tone: "success" });
+      } catch {
+      }
+    }
   }
   return { useStore, useRelaySession, pageTarget, emptyProfiles, noProfiles, noSubscribe, useProfiles, copy };
 }
@@ -1130,14 +1186,14 @@ function createHost(env) {
 function createIdentity(env) {
   const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory } = env;
   let session = null;
-  let sessionHome2 = null;
+  let sessionHome = null;
   Object.defineProperty(env, "session", { get: () => session, enumerable: true });
   function syncIdentity() {
     const home = homeFor(viewer());
     void ensureBinding();
-    if (!home || home === sessionHome2) return;
+    if (!home || home === sessionHome) return;
     session?.stop();
-    sessionHome2 = home;
+    sessionHome = home;
     resetBinding();
     store.set({ ...INITIAL, selected: store.get().selected });
     session = createSession(ctx.host, home, store, {
@@ -1154,6 +1210,12 @@ function createIdentity(env) {
       }
     });
   }
+  function restartIdentity() {
+    session?.stop();
+    session = null;
+    sessionHome = null;
+    syncIdentity();
+  }
   ctx.effect(() => {
     syncIdentity();
     const unsubscribe = ctx.relay.subscribe(syncIdentity);
@@ -1161,10 +1223,10 @@ function createIdentity(env) {
       unsubscribe();
       session?.stop();
       session = null;
-      sessionHome2 = null;
+      sessionHome = null;
     };
   });
-  return { syncIdentity };
+  return { syncIdentity, restartIdentity };
 }
 
 // src/people/names.js
@@ -1311,7 +1373,7 @@ var lockSvg = "data:image/svg+xml," + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
 );
 function createPage(env) {
-  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, useStore, useRelaySession, EmptyState, rootStyle, Status, NewChat, Conversation } = env;
+  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, useStore, useRelaySession, EmptyState, CountBadge, rootStyle, Status, NewChat, Conversation, entries, subscribeEntries, unreadCount } = env;
   function MarmotPage({ navigation }) {
     const state = useStore();
     const relay = useRelaySession();
@@ -1344,6 +1406,10 @@ function createPage(env) {
     }
     return h("div", { style: rootStyle }, content);
   }
+  function PageBadge() {
+    const count = React.useSyncExternalStore(subscribeEntries, () => unreadCount(entries()));
+    return h(CountBadge, { count, label: `${count} unread encrypted ${count === 1 ? "message" : "messages"}` });
+  }
   ctx.pages.register({
     id: PAGE_ID,
     title: "Encrypted chats",
@@ -1356,7 +1422,8 @@ function createPage(env) {
       version: 1,
       validate: (params) => !!params && typeof params === "object" && (params.new === true ? Object.keys(params).length === 1 : typeof params.chat === "string" && HEX.test(params.chat) && params.chat.length <= 128)
     },
-    component: MarmotPage
+    component: MarmotPage,
+    badge: PageBadge
   });
   return { MarmotPage };
 }
@@ -1404,7 +1471,32 @@ function createPrefs(env) {
     } catch {
     }
   };
-  return { PREFS_KEY, readPrefs, prefs, setPref };
+  const MUTED_KEY = "marmot.chats:muted";
+  const mutedChats = createStore({
+    map: (() => {
+      try {
+        const saved = JSON.parse(globalThis.localStorage?.getItem(MUTED_KEY) ?? "{}");
+        return saved && typeof saved === "object" ? saved : {};
+      } catch {
+        return {};
+      }
+    })()
+  });
+  const isMuted = (id) => {
+    const until = mutedChats.get().map[id];
+    return until === 0 || typeof until === "number" && until > Date.now();
+  };
+  const setMuted = (id, until) => {
+    const next = { ...mutedChats.get().map };
+    if (until === null) delete next[id];
+    else next[id] = until;
+    mutedChats.set({ map: next });
+    try {
+      globalThis.localStorage?.setItem(MUTED_KEY, JSON.stringify(next));
+    } catch {
+    }
+  };
+  return { PREFS_KEY, readPrefs, prefs, setPref, mutedChats, isMuted, setMuted };
 }
 
 // src/people/resolve.js
@@ -1778,8 +1870,29 @@ function openMenu(anchor, title, entries, onClosed) {
 
 // src/sidebar/section.js
 function createSection(env) {
-  const { ctx, h, sidebarSections, store, relaySession, activeCommunity, inView, prefs, setPref, pageTarget, emptyProfiles, copy, buzzOf, chatTitle, avatarSrc, PlusIcon, DotsIcon, Invite, RowIcon } = env;
+  const { ctx, React, h, sidebarSections, restartIdentity, Button, subtle, store, relaySession, activeCommunity, inView, prefs, setPref, pageTarget, emptyProfiles, copy, buzzOf, chatTitle, avatarSrc, PlusIcon, DotsIcon, Invite, RowIcon } = env;
   if (sidebarSections) {
+    let CardBody = function({ Row }) {
+      const shown = React.useSyncExternalStore(subscribe, snapshot);
+      const failed = React.useSyncExternalStore(store.subscribe, () => store.get().phase === "failed");
+      if (failed)
+        return h(
+          "div",
+          { className: "text-body-sm", style: { ...subtle, display: "grid", gap: "var(--space-2)", padding: "var(--space-2)" } },
+          "Encrypted chats couldn't start.",
+          h("span", null, h(Button, { onClick: () => restartIdentity() }, "Try again"))
+        );
+      return shown.map(
+        (row) => h(Row, {
+          key: row.id,
+          label: row.label,
+          icon: row.icon,
+          trailing: row.status ?? (row.count ? new Intl.NumberFormat().format(row.count) : void 0),
+          destination: select(row)
+        })
+      );
+    };
+    const cards = typeof sidebarSections.registerCard === "function";
     const SECTION_TITLE = "Encrypted messages";
     const MENU_LABEL = `${SECTION_TITLE} options`;
     let closeMenu = null;
@@ -1831,7 +1944,7 @@ function createSection(env) {
             label: "Copy my Marmot ID",
             icon: "copy",
             disabled: !npub,
-            run: () => void copy(npub).catch(() => {
+            run: () => void copy(npub, "Copied your Marmot ID").catch(() => {
             })
           }
         ],
@@ -1869,8 +1982,9 @@ function createSection(env) {
           icon: h(RowIcon, {
             name: title,
             src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0,
-            unread: chat.unread > 0
+            unread: !cards && chat.unread > 0
           }),
+          ...cards && chat.unread > 0 && !extra ? { count: chat.unread } : {},
           ...extra
         };
       };
@@ -1912,52 +2026,94 @@ function createSection(env) {
         stopProfiles?.();
       };
     };
-    sidebarSections.register({
-      version: 1,
-      id: "encrypted",
-      title: SECTION_TITLE,
-      // Required, and rendered as given before the title: `false` renders
-      // nothing, so the title sits flush like "Direct messages".
-      icon: false,
-      rows: { snapshot, subscribe },
-      select: (row) => pageTarget(row.id === "new" ? NEW_CHAT : { chat: row.id }),
-      actions: [
-        {
-          id: "more",
-          label: MENU_LABEL,
-          icon: h(DotsIcon),
-          onSelect: toggleMenu
-        },
-        {
-          id: "new-chat",
-          label: "New encrypted chat",
-          icon: h(PlusIcon),
-          onSelect: async () => {
-            await ctx.navigation.open(pageTarget(NEW_CHAT));
-          }
+    const select = (row) => pageTarget(row.id === "new" ? NEW_CHAT : { chat: row.id });
+    const actions = [
+      {
+        id: "more",
+        label: MENU_LABEL,
+        icon: h(DotsIcon),
+        onSelect: toggleMenu
+      },
+      {
+        id: "new-chat",
+        label: "New encrypted chat",
+        icon: h(PlusIcon),
+        onSelect: async () => {
+          await ctx.navigation.open(pageTarget(NEW_CHAT));
         }
-      ]
-    });
+      }
+    ];
+    if (cards)
+      sidebarSections.registerCard({ id: "encrypted", title: SECTION_TITLE, actions, component: CardBody });
+    else
+      sidebarSections.register({
+        version: 1,
+        id: "encrypted",
+        title: SECTION_TITLE,
+        // Required, and rendered as given before the title: `false` renders
+        // nothing, so the title sits flush like "Direct messages".
+        icon: false,
+        rows: { snapshot, subscribe },
+        select,
+        actions
+      });
   }
   return {};
 }
 
 // src/settings/settings.js
 function createSettings(env) {
-  const { ctx, h, viewer, useStore, useRelaySession, useProfiles, avatarSrc, subtle, bindingText, MarmotIdCard } = env;
+  const { ctx, h, kit, viewer, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
+  const CopyIcon = () => h(
+    Svg,
+    { size: 16 },
+    h("rect", { x: 9, y: 9, width: 12, height: 12, rx: 2 }),
+    h("path", { d: "M5 15V5a2 2 0 0 1 2-2h10" })
+  );
+  function HostSettings({ state, profile }) {
+    const { SettingsGroup, PreferenceRow } = kit();
+    const npub = state.account?.npub;
+    return h(
+      "div",
+      { "data-testid": "marmot-id-card" },
+      h(
+        SettingsGroup,
+        null,
+        h(PreferenceRow, {
+          title: "Marmot ID",
+          subtitle: npub ? h("code", { className: "text-mono-sm", title: npub }, abbreviated(npub)) : state.phase === "failed" ? errorText(state.error) : h(Loading, { label: state.step || "Starting…" }),
+          icon: h(Avatar, { name: profile?.name || "Marmot", src: profile?.picture, size: "small" }),
+          trailing: npub && h(IconButton, {
+            icon: h(CopyIcon),
+            label: "Copy Marmot ID",
+            onClick: () => void copy(npub, "Copied your Marmot ID").catch(() => {
+            })
+          })
+        }),
+        h(PreferenceRow, {
+          title: "Linked to Buzz",
+          subtitle: bindingText(state),
+          icon: h(LockIcon, { size: 16 }),
+          tone: state.binding === "failed" ? "danger" : "default"
+        }),
+        state.home && h(PreferenceRow, { title: "Stored in", subtitle: state.home }),
+        h(PreferenceRow, { title: "Marmot relays", subtitle: MARMOT_RELAYS.join(", ") })
+      )
+    );
+  }
   function MarmotSettings() {
     const state = useStore();
     const relay = useRelaySession();
     const me = viewer();
     const profiles = useProfiles(relay, me ? [me] : []);
-    const profile = me ? profiles.get(me) : void 0;
+    const found = me ? profiles.get(me) : void 0;
+    const profile = found && { ...found, picture: avatarSrc(relay, found.picture) };
+    const host = kit();
+    if (host?.SettingsGroup && host?.PreferenceRow) return h(HostSettings, { state, profile });
     return h(
       "div",
       { className: "text-body-sm", style: { display: "grid", gap: "var(--space-2)" } },
-      state.account ? h(MarmotIdCard, {
-        state,
-        profile: profile && { ...profile, picture: avatarSrc(relay, profile.picture) }
-      }) : h("p", { style: subtle }, state.phase === "failed" ? errorText(state.error) : state.step || "Starting…"),
+      state.account ? h(MarmotIdCard, { state, profile }) : h("p", { style: subtle }, state.phase === "failed" ? errorText(state.error) : state.step || "Starting…"),
       h("p", { style: subtle }, bindingText(state)),
       state.home && h("p", { style: subtle }, `Stored in ${state.home}`),
       h("p", { style: subtle }, `Marmot relays: ${MARMOT_RELAYS.join(", ")}`)
@@ -1974,10 +2130,11 @@ function createSettings(env) {
 
 // src/conversation/timeline.js
 function createTimeline(env) {
-  const { React, h, ui, viewer, Button, subtle, danger } = env;
+  const { React, h, ui, viewer, Button, Loading, Confirm, subtle, danger } = env;
   function Invite({ chat }) {
     const [busy, setBusy] = React.useState(null);
     const [error, setError] = React.useState(null);
+    const [asking, setAsking] = React.useState(false);
     const act = async (kind) => {
       setBusy(kind);
       setError(null);
@@ -2015,8 +2172,21 @@ function createTimeline(env) {
         },
         "Accept"
       ),
-      h(Button, { disabled: !!busy, onClick: () => act("decline") }, "Decline"),
-      error && h("p", { role: "alert", style: { ...danger, flexBasis: "100%" } }, error)
+      h(
+        Button,
+        { disabled: !!busy, onClick: () => env.kit()?.Dialog ? setAsking(true) : act("decline") },
+        "Decline"
+      ),
+      error && h("p", { role: "alert", style: { ...danger, flexBasis: "100%" } }, error),
+      asking && h(Confirm, {
+        ask: {
+          title: "Decline this invite?",
+          description: "You won't join the chat, and someone has to invite you again.",
+          action: "Decline",
+          run: () => env.session?.decline(chat.id) ?? "Marmot is not ready yet."
+        },
+        onClose: () => setAsking(false)
+      })
     );
   }
   const sameDay = (a, b) => new Date(a * 1e3).toDateString() === new Date(b * 1e3).toDateString();
@@ -2060,11 +2230,7 @@ function createTimeline(env) {
           minHeight: "var(--space-4)"
         }
       }),
-      loading && h(
-        "p",
-        { role: "status", className: "text-body-sm", style: { ...subtle, textAlign: "center" } },
-        "Loading messages…"
-      ),
+      loading && h(Loading, { label: "Loading messages…", style: { textAlign: "center" } }),
       !loading && !rows.length && h("div", { style: { paddingBlock: "var(--space-panel-inset)" } }, empty),
       rows.length > 0 && h(
         "ol",
@@ -2427,9 +2593,520 @@ function createToField(env) {
   return { ToField };
 }
 
+// src/conversation/chat-actions.js
+var MUTES = [
+  { label: "For 1 hour", duration: "1h", ms: 36e5 },
+  { label: "For 8 hours", duration: "8h", ms: 8 * 36e5 },
+  { label: "For 1 day", duration: "1d", ms: 864e5 },
+  { label: "Until I turn it back on", duration: "forever", ms: 0 }
+];
+function createChatActions(env) {
+  const { React, h, kit, store, Svg, Avatar, Button, mutedChats, isMuted, setMuted, copy, toast, danger } = env;
+  const UsersIcon = () => h(
+    Svg,
+    { size: 16 },
+    h("path", { d: "M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2M16 3.13a4 4 0 0 1 0 7.75M21 21v-2a4 4 0 0 0 -3 -3.85" })
+  );
+  function MembersButton({ people, me }) {
+    const { Popover, IdentityRow } = kit() ?? {};
+    if (!Popover) return null;
+    const label = `Members (${people.length})`;
+    return h(
+      Popover,
+      { "aria-label": label, icon: h(UsersIcon), title: label, align: "end" },
+      h(
+        "ul",
+        { "aria-label": "Members", style: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--space-1)" } },
+        people.map(
+          (person) => h(
+            "li",
+            { key: person.id },
+            IdentityRow ? h(IdentityRow, {
+              pubkey: person.id,
+              name: person.name,
+              picture: person.src,
+              detail: person.id === me ? "You" : void 0
+            }) : h(
+              "span",
+              { className: "text-body-sm", style: { display: "flex", alignItems: "center", gap: "var(--space-2)" } },
+              h(Avatar, { name: person.name, src: person.src, size: "small" }),
+              person.id === me ? `${person.name} (you)` : person.name
+            )
+          )
+        )
+      )
+    );
+  }
+  function Confirm({ ask, onClose }) {
+    const { AlertDialog, Dialog } = kit() ?? {};
+    const [pending, setPending] = React.useState(false);
+    const [error, setError] = React.useState(null);
+    if (!ask) return null;
+    const run = async () => {
+      setPending(true);
+      setError(null);
+      const problem = await ask.run();
+      setPending(false);
+      if (problem) setError(problem);
+      else onClose();
+    };
+    const props = {
+      open: true,
+      onOpenChange: (open) => !open && !pending && onClose(),
+      title: ask.title,
+      description: ask.description,
+      actions: h(
+        React.Fragment,
+        null,
+        h(Button, { onClick: onClose, disabled: pending }, "Cancel"),
+        h(Button, { variant: "destructive", loading: pending, onClick: () => void run() }, ask.action)
+      )
+    };
+    const body = error && h("p", { role: "alert", className: "text-body-sm", style: danger }, error);
+    if (AlertDialog) return h(AlertDialog, { ...props, pending }, body);
+    return Dialog ? h(Dialog, { ...props, size: "compact", preventClose: pending }, body) : null;
+  }
+  function Rename({ chat, title, onClose }) {
+    const { Dialog, Field, Input } = kit() ?? {};
+    const [name, setName] = React.useState(chat.name === "Untitled chat" ? title : chat.name);
+    const [pending, setPending] = React.useState(false);
+    const [error, setError] = React.useState(null);
+    const formId = React.useId();
+    const save = async () => {
+      const next = name.trim();
+      if (!next) return setError("Enter a name.");
+      setPending(true);
+      setError(null);
+      const problem = await env.session?.rename(chat.id, next.slice(0, 80));
+      setPending(false);
+      if (problem === null) {
+        toast("Chat renamed");
+        onClose();
+      } else setError(problem ?? "Marmot is not ready yet.");
+    };
+    return h(
+      Dialog,
+      {
+        open: true,
+        onOpenChange: (open) => !open && !pending && onClose(),
+        title: "Rename chat",
+        description: "Everyone in the chat sees the new name.",
+        size: "compact",
+        preventClose: pending,
+        dismissOnOutsideClick: false,
+        actions: h(
+          React.Fragment,
+          null,
+          h(Button, { onClick: onClose, disabled: pending }, "Cancel"),
+          h(Button, { variant: "prominent", type: "submit", form: formId, loading: pending }, "Rename")
+        )
+      },
+      h(
+        "form",
+        {
+          id: formId,
+          onSubmit: (event) => {
+            event.preventDefault();
+            void save();
+          }
+        },
+        h(Field, { label: "Name", error }, h(Input, { value: name, onValueChange: setName, maxLength: 80, disabled: pending }))
+      )
+    );
+  }
+  function ChatMenu({ chat, title, invited }) {
+    const ui = kit();
+    const Menu = ui?.Menu;
+    React.useSyncExternalStore(mutedChats.subscribe, mutedChats.get);
+    const [dialog, setDialog] = React.useState(null);
+    if (!Menu) return null;
+    const kinds = ui.menuItemKinds === true;
+    const session = () => env.session;
+    const report = async (work, done) => {
+      const problem = await work();
+      if (problem) toast(problem, "error");
+      else if (done) toast(done);
+    };
+    const npub = store.get().account?.npub;
+    const muted = isMuted(chat.id);
+    const muteItems = MUTES.map((mute) => ({
+      label: mute.label,
+      onSelect: () => void report(async () => {
+        const problem = await session()?.mute(chat.id, mute.duration) ?? "Marmot is not ready yet.";
+        if (!problem) setMuted(chat.id, mute.ms ? Date.now() + mute.ms : 0);
+        return problem;
+      }, `Muted ${title}`)
+    }));
+    const items = [
+      !invited && {
+        label: "Mark as read",
+        disabled: !chat.unread,
+        onSelect: () => void session()?.markRead(chat.id)
+      },
+      !invited && (muted ? {
+        label: "Unmute notifications",
+        onSelect: () => void report(async () => {
+          const problem = await session()?.unmute(chat.id) ?? "Marmot is not ready yet.";
+          if (!problem) setMuted(chat.id, null);
+          return problem;
+        }, `Unmuted ${title}`)
+      } : kinds ? { kind: "submenu", label: "Mute notifications", items: muteItems } : { ...muteItems[3], label: "Mute notifications" }),
+      !invited && { label: "Rename…", onSelect: () => setDialog({ kind: "rename" }) },
+      kinds && { kind: "separator" },
+      {
+        label: "Copy my Marmot ID",
+        disabled: !npub,
+        onSelect: () => void copy(npub, "Copied your Marmot ID").catch(() => {
+        })
+      },
+      kinds && { kind: "separator" },
+      !invited && {
+        label: "Archive",
+        onSelect: () => void report(() => session()?.archive(chat.id) ?? "Marmot is not ready yet.", `Archived ${title}`)
+      },
+      invited ? {
+        label: "Decline invite…",
+        tone: "destructive",
+        onSelect: () => setDialog({
+          kind: "confirm",
+          title: "Decline this invite?",
+          description: "You won't join the chat, and someone has to invite you again.",
+          action: "Decline",
+          run: () => session()?.decline(chat.id) ?? "Marmot is not ready yet."
+        })
+      } : {
+        label: "Leave chat…",
+        tone: "destructive",
+        onSelect: () => setDialog({
+          kind: "confirm",
+          title: `Leave ${title}?`,
+          description: "You stop getting its messages, and someone has to invite you again.",
+          action: "Leave",
+          run: () => session()?.leave(chat.id) ?? "Marmot is not ready yet."
+        })
+      }
+    ].filter(Boolean);
+    return h(
+      React.Fragment,
+      null,
+      h(Menu, { items, "aria-label": `${title} options`, align: "end", tooltip: "Chat options" }),
+      dialog?.kind === "rename" && h(Rename, { chat, title, onClose: () => setDialog(null) }),
+      dialog?.kind === "confirm" && h(Confirm, { ask: dialog, onClose: () => setDialog(null) })
+    );
+  }
+  return { MembersButton, ChatMenu, Confirm, UsersIcon };
+}
+
+// src/surfaces/entries.js
+function createEntries(env) {
+  const { ctx, store, prefs, mutedChats, isMuted, relaySession, emptyProfiles, activeCommunity, inView, buzzOf, chatTitle, avatarSrc } = env;
+  const profilesNow = () => relaySession()?.profiles?.snapshot?.() ?? emptyProfiles;
+  function entries(state = store.get(), profiles = profilesNow()) {
+    if (state.phase !== "ready") return [];
+    const relay = relaySession();
+    const community = activeCommunity();
+    const { untagged } = prefs.get();
+    const visible = (chat) => inView(chat, community, untagged);
+    const invited = new Set(state.invites.map((invite) => invite.id));
+    const entry = (chat, invite) => {
+      const first = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member))[0];
+      return {
+        id: chat.id,
+        chat,
+        invite,
+        title: chatTitle(state, chat, profiles),
+        unread: invite ? 0 : chat.unread,
+        muted: isMuted(chat.id),
+        src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0
+      };
+    };
+    return [
+      ...state.invites.filter(visible).map((chat) => entry(chat, true)),
+      ...state.chats.filter((chat) => !chat.pending && !invited.has(chat.id) && visible(chat)).map((chat) => entry(chat, false))
+    ];
+  }
+  function subscribeEntries(listener) {
+    const stops = [store.subscribe(listener), prefs.subscribe(listener), mutedChats.subscribe(listener), ctx.relay.subscribe(listener)];
+    let profiles = null;
+    let stopProfiles = null;
+    const follow = () => {
+      const next = relaySession()?.profiles;
+      if (next === profiles) return;
+      stopProfiles?.();
+      profiles = next;
+      stopProfiles = next?.subscribe?.(listener) ?? null;
+    };
+    follow();
+    stops.push(ctx.relay.subscribe(follow));
+    return () => {
+      for (const stop of stops) stop();
+      stopProfiles?.();
+    };
+  }
+  const unreadCount = (list = entries(), allows = () => true) => list.reduce(
+    (sum, item) => item.muted || !allows(item) ? sum : sum + (item.invite ? 1 : item.unread),
+    0
+  );
+  return { entries, subscribeEntries, unreadCount, profilesNow };
+}
+
+// src/surfaces/alerts.js
+function createAlerts(env) {
+  const { ctx, store, isMuted, pageTarget, entries, subscribeEntries, unreadCount } = env;
+  const notifications = ctx.reflect.get("notifications");
+  if (!notifications) return {};
+  if (typeof notifications.dockBadge === "function") {
+    try {
+      notifications.dockBadge({
+        id: "unread",
+        count: (allows) => unreadCount(entries(), (item) => allows(pageTarget({ chat: item.id }))),
+        subscribe: subscribeEntries
+      });
+    } catch {
+    }
+  }
+  let category = null;
+  try {
+    category = notifications.register({ id: "messages", label: "Encrypted messages" });
+  } catch {
+  }
+  if (!category) return {};
+  let seen = null;
+  const alert = (item, sourceKey, body) => void category.submit({
+    sourceKey,
+    target: pageTarget({ chat: item.id }),
+    title: item.title,
+    // Message text stays out of the OS notification centre.
+    body,
+    eligible: () => {
+      if (isMuted(item.id)) return false;
+      const onScreen = env.session?.viewing(item.id) && globalThis.document?.hasFocus?.() !== false;
+      return !onScreen || notifications.notifyWhileViewing?.() === true;
+    }
+  }).catch(() => {
+  });
+  const check = () => {
+    const state = store.get();
+    if (state.phase !== "ready") {
+      seen = null;
+      return;
+    }
+    const list = entries(state);
+    const next = new Map(list.map((item) => [item.id, item.invite ? "invite" : item.unread]));
+    if (seen)
+      for (const item of list) {
+        const before = seen.get(item.id);
+        if (item.muted) continue;
+        if (item.invite && before !== "invite")
+          alert(item, `invite:${item.id}`, "Invited you to an encrypted chat");
+        else if (!item.invite && item.unread > (typeof before === "number" ? before : 0))
+          alert(item, `${item.id}:${item.chat.at}`, "New encrypted message");
+      }
+    seen = next;
+  };
+  ctx.effect(() => store.subscribe(check));
+  return {};
+}
+
+// src/surfaces/jump.js
+var QUICK_VIEW = "jump";
+function createJump(env) {
+  const { ctx, React, h, kit, pageTarget, entries, subscribeEntries, Avatar, Badge, CountBadge, LockIcon, subtle } = env;
+  const matching = (list, query) => {
+    const wanted = query.trim().toLowerCase();
+    return wanted ? list.filter((item) => item.title.toLowerCase().includes(wanted)) : list;
+  };
+  ctx.pages.registerSearchSupplement?.({
+    id: "chats",
+    title: "Encrypted chats",
+    search: ({ query, scope, limit }) => {
+      const found = matching(entries(), query);
+      return {
+        items: found.slice(0, limit).map((item) => ({
+          id: item.id,
+          label: item.title,
+          detail: item.invite ? "Invite" : item.unread ? `${item.unread} unread` : "Encrypted chat",
+          target: { ...pageTarget({ chat: item.id }), scope }
+        })),
+        ...found.length > limit ? { status: "Type more of a name to narrow these." } : {}
+      };
+    },
+    subscribe: subscribeEntries
+  });
+  function JumpView({ close }) {
+    const list = React.useSyncExternalStore(subscribeEntries, () => entriesKey(), () => entriesKey());
+    const [query, setQuery] = React.useState("");
+    const { SearchField, NavigationItem } = kit() ?? {};
+    const found = matching(list, query);
+    const open = (item) => {
+      close();
+      void ctx.navigation.open(pageTarget({ chat: item.id }));
+    };
+    const field = SearchField ? h(SearchField, { value: query, onValueChange: setQuery, label: "Find an encrypted chat", placeholder: "Find an encrypted chat" }) : h("input", {
+      type: "search",
+      autoFocus: true,
+      value: query,
+      "aria-label": "Find an encrypted chat",
+      placeholder: "Find an encrypted chat",
+      onChange: (event) => setQuery(event.target.value)
+    });
+    const row = (item) => {
+      const trailing = item.invite ? h(Badge, null, "Invite") : h(CountBadge, { count: item.unread, label: `${item.unread} unread` });
+      const icon = h(Avatar, { name: item.title, src: item.src, size: "tiny" });
+      return h(
+        "li",
+        { key: item.id },
+        NavigationItem ? h(NavigationItem, { label: item.title, icon, trailing, onClick: () => open(item) }) : h("button", { type: "button", onClick: () => open(item) }, item.title)
+      );
+    };
+    return h(
+      "form",
+      {
+        role: "search",
+        style: { display: "grid", gap: "var(--space-2)" },
+        onSubmit: (event) => {
+          event.preventDefault();
+          if (found[0]) open(found[0]);
+        }
+      },
+      field,
+      found.length ? h("ul", { "aria-label": "Encrypted chats", style: { listStyle: "none", margin: 0, padding: 0 } }, found.slice(0, 50).map(row)) : h(
+        "p",
+        { className: "text-body-sm", style: { ...subtle, margin: 0, display: "flex", alignItems: "center", gap: "var(--space-2)" } },
+        h(LockIcon, { size: "0.875rem" }),
+        list.length ? "No encrypted chats match." : "No encrypted chats here yet."
+      )
+    );
+  }
+  let lastList = [];
+  let lastSig = "";
+  function entriesKey() {
+    const list = entries();
+    const sig = list.map((item) => `${item.id}:${item.title}:${item.unread}:${item.invite}:${item.src ?? ""}`).join("|");
+    if (sig !== lastSig) {
+      lastSig = sig;
+      lastList = list;
+    }
+    return lastList;
+  }
+  const openJump = () => ctx.pages.openQuickView?.(QUICK_VIEW);
+  if (typeof ctx.pages.registerQuickView === "function") {
+    ctx.pages.registerQuickView({ id: QUICK_VIEW, title: "Jump to an encrypted chat", component: JumpView });
+    try {
+      ctx.reflect.get("shortcuts")?.register?.({
+        id: "jump-to-chat",
+        title: "Jump to an encrypted chat",
+        binding: { key: "k", mod: true, shift: true },
+        run: openJump
+      });
+    } catch {
+    }
+  }
+  return { JumpView, openJump };
+}
+
+// src/surfaces/account.js
+function createAccount(env) {
+  const { ctx, React, h, kit, store, useStore, pageTarget, copy, bindingText, restartIdentity, Button, LockIcon, subtle } = env;
+  function MarmotIdDialog({ open, onOpenChange }) {
+    const state = useStore();
+    const Dialog = kit()?.Dialog;
+    const npub = state.account?.npub;
+    const copyId = () => void copy(npub, "Copied your Marmot ID").catch(() => {
+    });
+    React.useEffect(() => {
+      if (open && !Dialog) {
+        if (npub) copyId();
+        onOpenChange(false);
+      }
+    }, [open, !!Dialog]);
+    if (!open || !Dialog) return null;
+    return h(
+      Dialog,
+      {
+        open,
+        onOpenChange,
+        title: "Your Marmot ID",
+        description: "People use this key to invite you to encrypted chats.",
+        size: "compact",
+        actions: h(
+          React.Fragment,
+          null,
+          h(Button, { onClick: () => onOpenChange(false) }, "Close"),
+          h(
+            Button,
+            {
+              variant: "prominent",
+              disabled: !npub,
+              onClick: () => {
+                copyId();
+                onOpenChange(false);
+              }
+            },
+            "Copy"
+          )
+        )
+      },
+      h(
+        "div",
+        { className: "text-body-sm", style: { display: "grid", gap: "var(--space-2)" } },
+        h(
+          "code",
+          { className: "text-mono-sm", "data-testid": "marmot-id-full", style: { overflowWrap: "anywhere" } },
+          npub ?? (state.phase === "failed" ? errorText(state.error) : state.step || "Starting…")
+        ),
+        h("p", { style: { ...subtle, margin: 0 } }, bindingText(state))
+      )
+    );
+  }
+  const accountActions = ctx.reflect.get("accountActions");
+  try {
+    accountActions?.register?.({
+      id: "marmot-id",
+      title: "Marmot ID",
+      icon: h(LockIcon, { size: 16 }),
+      component: MarmotIdDialog
+    });
+  } catch {
+  }
+  const notices = ctx.reflect.get("notices");
+  if (notices?.show) {
+    let shown = null;
+    const watch = () => {
+      const state = store.get();
+      if (state.phase !== "failed") {
+        if (state.phase === "ready") shown?.abort();
+        if (state.phase === "ready") shown = null;
+        return;
+      }
+      if (shown) return;
+      shown = new AbortController();
+      void notices.show(
+        {
+          title: "Encrypted chats couldn't start",
+          description: `${errorText(state.error)} Encrypted chats need MDK's wn and wnd on Buzz's search path.`,
+          actions: [
+            { id: "retry", label: "Try again", prominent: true },
+            { id: "open", label: "Show details" }
+          ]
+        },
+        { signal: shown.signal }
+      ).then((picked) => {
+        if (picked === "retry") {
+          shown = null;
+          restartIdentity();
+        } else if (picked === "open") void ctx.navigation.open(pageTarget(NEW_CHAT));
+      }).catch(() => {
+      });
+    };
+    ctx.effect(() => store.subscribe(watch));
+  }
+  return { MarmotIdDialog };
+}
+
 // src/shared/ui.js
 function createUi(env) {
-  const { React, h, ui, kit, syncIdentity, copy } = env;
+  const { React, h, ui, kit, restartIdentity } = env;
   function Svg({ size = "1em", strokeWidth = 2, children, style }) {
     return h(
       "svg",
@@ -2467,7 +3144,7 @@ function createUi(env) {
       d: "M4 19.5 5.3 15A8 8 0 1 1 9 18.7z"
     })
   );
-  function Avatar({ name, src, size = "default" }) {
+  function FallbackAvatar({ name, src, size }) {
     const [loaded, setLoaded] = React.useState(null);
     const initial = Array.from((name ?? "").trim())[0]?.toUpperCase() || "?";
     return h(
@@ -2495,7 +3172,23 @@ function createUi(env) {
       )
     );
   }
+  function Avatar({ name, src, size = "default" }) {
+    const Host = kit()?.Avatar;
+    if (Host) return h(Host, { src, alt: "", fallback: name || "?", size });
+    return h(FallbackAvatar, { name, src, size });
+  }
   function AvatarStack({ people }) {
+    const Host = kit()?.AvatarStack;
+    if (Host)
+      return h(
+        "span",
+        { "aria-hidden": true, style: { display: "inline-flex" } },
+        h(Host, {
+          items: people.map((person) => ({ id: person.id, name: person.name, src: person.src })),
+          size: "small",
+          max: 3
+        })
+      );
     return h(
       "span",
       {
@@ -2532,12 +3225,14 @@ function createUi(env) {
               background: "var(--surface-panel)"
             }
           },
-          h(Avatar, { name: person.name, src: person.src, size: "fill" })
+          h(FallbackAvatar, { name: person.name, src: person.src, size: "fill" })
         )
       )
     );
   }
-  function EmptyState({ title, description }) {
+  function EmptyState({ title, description, action }) {
+    const Host = kit()?.EmptyState;
+    if (Host) return h(Host, { title, description, icon: h(ChatIcon), action });
     return h(
       "div",
       { "data-buzz-ui": "", className: "buzz-empty-state" },
@@ -2549,11 +3244,38 @@ function createUi(env) {
           "div",
           { className: "buzz-empty-state-copy" },
           h("h3", { className: "buzz-empty-state-title" }, title),
-          description && h("p", { className: "buzz-empty-state-description" }, description)
+          description && h("p", { className: "buzz-empty-state-description" }, description),
+          action
         )
       )
     );
   }
+  function Loading({ label, style }) {
+    const Host = kit()?.LoadingRegion;
+    if (Host)
+      return h("div", { style }, h(Host, { pending: true, label, statusVisibility: "visible" }));
+    return h("p", { role: "status", className: "text-body-sm", style: { ...subtle, ...style } }, label);
+  }
+  function Badge({ children, tone }) {
+    const Host = kit()?.Badge;
+    if (Host) return h(Host, { tone }, children);
+    return h("span", { className: "text-caption", style: subtle }, children);
+  }
+  function CountBadge({ count, label }) {
+    const Host = kit()?.CountBadge;
+    return Host && count > 0 ? h(Host, { count, label }) : null;
+  }
+  function IconButton({ icon, label, onClick, ...rest }) {
+    const Host = kit()?.IconButton;
+    if (Host) return h(Host, { icon, "aria-label": label, title: label, onClick, variant: "ghost", size: "sm", ...rest });
+    return h(Button, { variant: "ghost", "aria-label": label, title: label, onClick, children: icon, ...rest });
+  }
+  const toast = (message, tone = "success") => {
+    try {
+      kit()?.toast?.({ message, tone });
+    } catch {
+    }
+  };
   function Button({ variant = "subtle", loading, ...props }) {
     const Host = kit()?.Button;
     if (Host) return h(Host, { variant, size: "sm", loading, ...props });
@@ -2590,52 +3312,28 @@ function createUi(env) {
     if (state.phase === "failed")
       return h(
         "div",
-        {
-          className: "text-body-sm",
-          style: {
-            padding: "var(--space-6)",
-            display: "grid",
-            gap: "var(--space-2)",
-            maxWidth: "40rem"
-          }
-        },
-        h("h2", null, "Encrypted chats are not available"),
-        h("p", { style: danger }, errorText(state.error)),
-        h(
-          "p",
-          { style: subtle },
-          "Check that `wn` and `wnd` are on Buzz's search path (~/.local/bin, Homebrew, or your login shell PATH) and that a Marmot relay is reachable: ",
-          MARMOT_RELAYS.join(", "),
-          "."
-        ),
-        state.home && h("p", { style: subtle }, `Home: ${state.home}`),
-        h(
-          "div",
-          null,
-          h(
-            Button,
-            {
-              variant: "prominent",
-              onClick: () => {
-                sessionHome = null;
-                syncIdentity();
-              }
-            },
-            "Try again"
-          )
-        )
+        { style: { padding: "var(--space-6)" } },
+        h(EmptyState, {
+          title: "Encrypted chats are not available",
+          description: h(
+            React.Fragment,
+            null,
+            h("span", { style: { ...danger, display: "block" } }, errorText(state.error)),
+            h(
+              "span",
+              { style: { display: "block" } },
+              "Check that `wn` and `wnd` are on Buzz's search path (~/.local/bin, Homebrew, or your login shell PATH) and that a Marmot relay is reachable: ",
+              MARMOT_RELAYS.join(", "),
+              "."
+            ),
+            state.home && h("span", { style: { display: "block" } }, `Home: ${state.home}`)
+          ),
+          action: h(Button, { variant: "prominent", onClick: () => restartIdentity() }, "Try again")
+        })
       );
-    return h(
-      "p",
-      {
-        role: "status",
-        className: "text-body-sm",
-        style: { ...subtle, padding: "var(--space-8) var(--space-4)" }
-      },
-      state.step || "Loading…"
-    );
+    return h(Loading, { label: state.step || "Loading…", style: { padding: "var(--space-8) var(--space-4)" } });
   }
-  return { Svg, LockIcon, PlusIcon, DotsIcon, ChatIcon, Avatar, AvatarStack, EmptyState, Button, subtle, danger, warning, pageStyle, feedbackStyle, rootStyle, columnStyle, Status };
+  return { Svg, LockIcon, PlusIcon, DotsIcon, ChatIcon, Avatar, AvatarStack, EmptyState, Loading, Badge, CountBadge, IconButton, toast, Button, subtle, danger, warning, pageStyle, feedbackStyle, rootStyle, columnStyle, Status };
 }
 
 // src/main.js
@@ -2668,6 +3366,8 @@ function apply(ctx) {
     createHooks,
     createNames,
     createUi,
+    createChatActions,
+    createEntries,
     createToField,
     createNewChat,
     createTimeline,
@@ -2677,7 +3377,10 @@ function apply(ctx) {
     createCard,
     createSettings,
     createRowIcon,
-    createSection
+    createSection,
+    createAlerts,
+    createJump,
+    createAccount
   ])
     Object.assign(env, create(env));
 }

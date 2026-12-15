@@ -9,7 +9,7 @@ const lockSvg =
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createPage(env) {
-  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, useStore, useRelaySession, EmptyState, rootStyle, Status, NewChat, Conversation } = env;
+  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, useStore, useRelaySession, EmptyState, CountBadge, rootStyle, Status, NewChat, Conversation, entries, subscribeEntries, unreadCount } = env;
 
   function MarmotPage({ navigation }) {
     const state = useStore();
@@ -57,6 +57,12 @@ export function createPage(env) {
     return h("div", { style: rootStyle }, content);
   }
 
+  /** The page's nav badge: unread encrypted messages and invites. */
+  function PageBadge() {
+    const count = React.useSyncExternalStore(subscribeEntries, () => unreadCount(entries()));
+    return h(CountBadge, { count, label: `${count} unread encrypted ${count === 1 ? "message" : "messages"}` });
+  }
+
   ctx.pages.register({
     id: PAGE_ID,
     title: "Encrypted chats",
@@ -77,6 +83,7 @@ export function createPage(env) {
             params.chat.length <= 128),
     },
     component: MarmotPage,
+    badge: PageBadge,
   });
   return { MarmotPage };
 }

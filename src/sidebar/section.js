@@ -4,9 +4,11 @@ import { openMenu } from "./menu.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createSection(env) {
-  const { ctx, h, sidebarSections, store, relaySession, activeCommunity, inView, prefs, setPref, pageTarget, emptyProfiles, copy, buzzOf, chatTitle, avatarSrc, PlusIcon, DotsIcon, Invite, RowIcon } = env;
+  const { ctx, React, h, sidebarSections, restartIdentity, Button, subtle, store, relaySession, activeCommunity, inView, prefs, setPref, pageTarget, emptyProfiles, copy, buzzOf, chatTitle, avatarSrc, PlusIcon, DotsIcon, Invite, RowIcon } = env;
 
   if (sidebarSections) {
+    // Hosts with cards draw unread counts in their own rows' trailing text.
+    const cards = typeof sidebarSections.registerCard === "function";
     const SECTION_TITLE = "Encrypted messages";
     const MENU_LABEL = `${SECTION_TITLE} options`;
     let closeMenu = null;
@@ -58,7 +60,7 @@ export function createSection(env) {
             label: "Copy my Marmot ID",
             icon: "copy",
             disabled: !npub,
-            run: () => void copy(npub).catch(() => {}),
+            run: () => void copy(npub, "Copied your Marmot ID").catch(() => {}),
           },
         ],
         () => {
@@ -96,8 +98,9 @@ export function createSection(env) {
           icon: h(RowIcon, {
             name: title,
             src: first ? avatarSrc(relay, profiles.get(first)?.picture) : undefined,
-            unread: chat.unread > 0,
+            unread: !cards && chat.unread > 0,
           }),
+          ...(cards && chat.unread > 0 && !extra ? { count: chat.unread } : {}),
           ...extra,
         };
       };
@@ -144,32 +147,60 @@ export function createSection(env) {
         stopProfiles?.();
       };
     };
-    sidebarSections.register({
-      version: 1,
-      id: "encrypted",
-      title: SECTION_TITLE,
-      // Required, and rendered as given before the title: `false` renders
-      // nothing, so the title sits flush like "Direct messages".
-      icon: false,
-      rows: { snapshot, subscribe },
-      select: (row) => pageTarget(row.id === "new" ? NEW_CHAT : { chat: row.id }),
-      actions: [
-        {
-          id: "more",
-          label: MENU_LABEL,
-          icon: h(DotsIcon),
-          onSelect: toggleMenu,
+    const select = (row) => pageTarget(row.id === "new" ? NEW_CHAT : { chat: row.id });
+    const actions = [
+      {
+        id: "more",
+        label: MENU_LABEL,
+        icon: h(DotsIcon),
+        onSelect: toggleMenu,
+      },
+      {
+        id: "new-chat",
+        label: "New encrypted chat",
+        icon: h(PlusIcon),
+        onSelect: async () => {
+          await ctx.navigation.open(pageTarget(NEW_CHAT));
         },
-        {
-          id: "new-chat",
-          label: "New encrypted chat",
-          icon: h(PlusIcon),
-          onSelect: async () => {
-            await ctx.navigation.open(pageTarget(NEW_CHAT));
-          },
-        },
-      ],
-    });
+      },
+    ];
+
+    /** The card body: the host's rows, or a retry when chats can't start. */
+    function CardBody({ Row }) {
+      const shown = React.useSyncExternalStore(subscribe, snapshot);
+      const failed = React.useSyncExternalStore(store.subscribe, () => store.get().phase === "failed");
+      if (failed)
+        return h(
+          "div",
+          { className: "text-body-sm", style: { ...subtle, display: "grid", gap: "var(--space-2)", padding: "var(--space-2)" } },
+          "Encrypted chats couldn't start.",
+          h("span", null, h(Button, { onClick: () => restartIdentity() }, "Try again")),
+        );
+      return shown.map((row) =>
+        h(Row, {
+          key: row.id,
+          label: row.label,
+          icon: row.icon,
+          trailing: row.status ?? (row.count ? new Intl.NumberFormat().format(row.count) : undefined),
+          destination: select(row),
+        }),
+      );
+    }
+
+    if (cards)
+      sidebarSections.registerCard({ id: "encrypted", title: SECTION_TITLE, actions, component: CardBody });
+    else
+      sidebarSections.register({
+        version: 1,
+        id: "encrypted",
+        title: SECTION_TITLE,
+        // Required, and rendered as given before the title: `false` renders
+        // nothing, so the title sits flush like "Direct messages".
+        icon: false,
+        rows: { snapshot, subscribe },
+        select,
+        actions,
+      });
   }
   return {  };
 }

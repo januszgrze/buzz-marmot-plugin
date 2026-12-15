@@ -38,9 +38,29 @@ dev/strfry.conf        that relay's config
   Noise user) can be invited directly. Sending to people you already have a chat
   with in this community continues that chat, like a DM.
 - **Conversations** open full width with Buzz's own message rows, Markdown,
-  avatars, day dividers and composer. Invites show **Accept** / **Decline**. The
-  ⓘ button in the header explains the experiment and links here.
+  avatars, day dividers and composer. Invites show **Accept** / **Decline**
+  (Decline asks first). The header marks the chat **Encrypted**, lists its
+  **Members**, has an ⓘ that explains the experiment, and a chat menu with
+  **Mark as read**, **Mute notifications** (1 hour, 8 hours, 1 day, or until
+  you turn it back on), **Rename…**, **Copy my Marmot ID**, **Archive** and
+  **Leave chat…** (asks first).
+- **Notifications**: new encrypted messages and invites show as OS
+  notifications (title only, never message text) under Buzz's notification
+  settings, as **Encrypted messages**. Muted chats stay quiet. Unread messages
+  add to the Dock count on macOS and to the page's badge in the sidebar.
+- **Buzz search** lists matching encrypted chats in their own group, and
+  **⌘⇧K** (Ctrl+Shift+K) opens a quick view to jump to one.
+- The **account menu** has **Marmot ID**, to see and copy your key.
+- If `wn` can't start, a Buzz notice says so, with **Try again**.
 - **Settings → Plugins → Encrypted chats** shows your Marmot ID and its status.
+
+All of it uses Buzz's own controls (menus, popovers, dialogs, settings rows,
+avatars, badges, empty and loading states, toasts) so it matches the rest of
+Buzz. On older Buzz builds without some of those, the plugin falls back to its
+previous look, and leaves out what the host can't show: the header's Members
+list and chat menu need `ui.Popover` and `ui.Menu`; notifications, the Dock
+count, search, the quick view and the account entry each need their Buzz
+service.
 
 ## Requirements
 
@@ -200,15 +220,17 @@ added and returns its own exports):
 | `src/people/` | npub/hex parsing, resolving people to Marmot accounts, names and avatars |
 | `src/sidebar/` | The Encrypted messages section, its row icon and "…" menu |
 | `src/new-chat/` | The New chat view and its To field |
-| `src/conversation/` | Timeline, header (with the ⓘ popover) and conversation view |
-| `src/page/` | The Encrypted chats page and its registration |
+| `src/conversation/` | Timeline, header (with the ⓘ popover), the header's Members list and chat menu, and conversation view |
+| `src/page/` | The Encrypted chats page, its badge and its registration |
+| `src/surfaces/` | Buzz search, the quick view and shortcut, notifications and the Dock count, the account menu entry, and the setup notice |
 | `src/settings/` | The Marmot ID settings card |
 
 `dev/harness.mjs` runs the test groups in `dev/harness/`: `buzz.mjs` (the Buzz
 host stand-in that loads the bundle), `wn.mjs` (wn processes and CLI accounts),
 `relay.mjs` (the in-memory Buzz relay), `assert.mjs` (waiting and DOM helpers),
-and `sidebar.mjs`, `new-chat.mjs`, `unread.mjs`, `community.mjs` and
-`conversation.mjs`.
+and `sidebar.mjs`, `new-chat.mjs`, `unread.mjs`, `community.mjs`,
+`conversation.mjs` and `surfaces.mjs` (search, notifications, the Dock count
+and the header's chat menu).
 
 The harness runs the real `plugin.js` with React 19 and jsdom taken from a
 [buzz-app](https://github.com/block/buzz) checkout with its `node_modules`

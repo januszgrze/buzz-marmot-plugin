@@ -4,7 +4,7 @@ import { MARMOT_RELAYS } from "./constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createUi(env) {
-  const { React, h, ui, kit, syncIdentity, copy } = env;
+  const { React, h, ui, kit, restartIdentity } = env;
 
   // ---- presentation: Buzz markup and tokens ---------------------------------
 
@@ -51,8 +51,8 @@ export function createUi(env) {
       }),
     );
 
-  /** Buzz's Avatar markup (`.buzz-avatar`), so host styles size and tint it. */
-  function Avatar({ name, src, size = "default" }) {
+  /** Buzz's Avatar markup (`.buzz-avatar`), for hosts without `ui.Avatar`. */
+  function FallbackAvatar({ name, src, size }) {
     const [loaded, setLoaded] = React.useState(null);
     const initial = Array.from((name ?? "").trim())[0]?.toUpperCase() || "?";
     return h(
@@ -83,8 +83,26 @@ export function createUi(env) {
     );
   }
 
+  /** Buzz's Avatar; a name beside it already names the person. */
+  function Avatar({ name, src, size = "default" }) {
+    const Host = kit()?.Avatar;
+    if (Host) return h(Host, { src, alt: "", fallback: name || "?", size });
+    return h(FallbackAvatar, { name, src, size });
+  }
+
   /** Buzz's small AvatarStack, as a conversation header shows its members. */
   function AvatarStack({ people }) {
+    const Host = kit()?.AvatarStack;
+    if (Host)
+      return h(
+        "span",
+        { "aria-hidden": true, style: { display: "inline-flex" } },
+        h(Host, {
+          items: people.map((person) => ({ id: person.id, name: person.name, src: person.src })),
+          size: "small",
+          max: 3,
+        }),
+      );
     return h(
       "span",
       {
@@ -121,14 +139,16 @@ export function createUi(env) {
               background: "var(--surface-panel)",
             },
           },
-          h(Avatar, { name: person.name, src: person.src, size: "fill" }),
+          h(FallbackAvatar, { name: person.name, src: person.src, size: "fill" }),
         ),
       ),
     );
   }
 
-  /** Buzz's EmptyState markup (`.buzz-empty-state`). */
-  function EmptyState({ title, description }) {
+  /** Buzz's EmptyState. */
+  function EmptyState({ title, description, action }) {
+    const Host = kit()?.EmptyState;
+    if (Host) return h(Host, { title, description, icon: h(ChatIcon), action });
     return h(
       "div",
       { "data-buzz-ui": "", className: "buzz-empty-state" },
@@ -142,10 +162,46 @@ export function createUi(env) {
           h("h3", { className: "buzz-empty-state-title" }, title),
           description &&
             h("p", { className: "buzz-empty-state-description" }, description),
+          action,
         ),
       ),
     );
   }
+
+  /** A pending line: Buzz's LoadingRegion, else a status paragraph. */
+  function Loading({ label, style }) {
+    const Host = kit()?.LoadingRegion;
+    if (Host)
+      return h("div", { style }, h(Host, { pending: true, label, statusVisibility: "visible" }));
+    return h("p", { role: "status", className: "text-body-sm", style: { ...subtle, ...style } }, label);
+  }
+
+  /** Buzz's Badge, else a quiet caption. */
+  function Badge({ children, tone }) {
+    const Host = kit()?.Badge;
+    if (Host) return h(Host, { tone }, children);
+    return h("span", { className: "text-caption", style: subtle }, children);
+  }
+
+  /** Buzz's CountBadge, or nothing on hosts without it. */
+  function CountBadge({ count, label }) {
+    const Host = kit()?.CountBadge;
+    return Host && count > 0 ? h(Host, { count, label }) : null;
+  }
+
+  /** Buzz's IconButton, else the host Button with the icon as its content. */
+  function IconButton({ icon, label, onClick, ...rest }) {
+    const Host = kit()?.IconButton;
+    if (Host) return h(Host, { icon, "aria-label": label, title: label, onClick, variant: "ghost", size: "sm", ...rest });
+    return h(Button, { variant: "ghost", "aria-label": label, title: label, onClick, children: icon, ...rest });
+  }
+
+  /** A host toast; quiet on hosts without one. */
+  const toast = (message, tone = "success") => {
+    try {
+      kit()?.toast?.({ message, tone });
+    } catch {}
+  };
 
   function Button({ variant = "subtle", loading, ...props }) {
     const Host = kit()?.Button;
@@ -187,50 +243,26 @@ export function createUi(env) {
     if (state.phase === "failed")
       return h(
         "div",
-        {
-          className: "text-body-sm",
-          style: {
-            padding: "var(--space-6)",
-            display: "grid",
-            gap: "var(--space-2)",
-            maxWidth: "40rem",
-          },
-        },
-        h("h2", null, "Encrypted chats are not available"),
-        h("p", { style: danger }, errorText(state.error)),
-        h(
-          "p",
-          { style: subtle },
-          "Check that `wn` and `wnd` are on Buzz's search path (~/.local/bin, Homebrew, or your login shell PATH) and that a Marmot relay is reachable: ",
-          MARMOT_RELAYS.join(", "),
-          ".",
-        ),
-        state.home && h("p", { style: subtle }, `Home: ${state.home}`),
-        h(
-          "div",
-          null,
-          h(
-            Button,
-            {
-              variant: "prominent",
-              onClick: () => {
-                sessionHome = null;
-                syncIdentity();
-              },
-            },
-            "Try again",
+        { style: { padding: "var(--space-6)" } },
+        h(EmptyState, {
+          title: "Encrypted chats are not available",
+          description: h(
+            React.Fragment,
+            null,
+            h("span", { style: { ...danger, display: "block" } }, errorText(state.error)),
+            h(
+              "span",
+              { style: { display: "block" } },
+              "Check that `wn` and `wnd` are on Buzz's search path (~/.local/bin, Homebrew, or your login shell PATH) and that a Marmot relay is reachable: ",
+              MARMOT_RELAYS.join(", "),
+              ".",
+            ),
+            state.home && h("span", { style: { display: "block" } }, `Home: ${state.home}`),
           ),
-        ),
+          action: h(Button, { variant: "prominent", onClick: () => restartIdentity() }, "Try again"),
+        }),
       );
-    return h(
-      "p",
-      {
-        role: "status",
-        className: "text-body-sm",
-        style: { ...subtle, padding: "var(--space-8) var(--space-4)" },
-      },
-      state.step || "Loading…",
-    );
+    return h(Loading, { label: state.step || "Loading…", style: { padding: "var(--space-8) var(--space-4)" } });
   }
-  return { Svg, LockIcon, PlusIcon, DotsIcon, ChatIcon, Avatar, AvatarStack, EmptyState, Button, subtle, danger, warning, pageStyle, feedbackStyle, rootStyle, columnStyle, Status };
+  return { Svg, LockIcon, PlusIcon, DotsIcon, ChatIcon, Avatar, AvatarStack, EmptyState, Loading, Badge, CountBadge, IconButton, toast, Button, subtle, danger, warning, pageStyle, feedbackStyle, rootStyle, columnStyle, Status };
 }
