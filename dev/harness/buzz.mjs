@@ -101,6 +101,12 @@ const reflected = {
     snapshot: () => ({ status: "ready", agents: ownAgents, running: [] }),
     subscribe: () => () => {},
     find: (pubkey) => ownAgents.find((agent) => agent.pubkey === pubkey),
+    supportsGuardedWake: true,
+    wake: async (key, wake, options) => {
+      if (!options.current()) return { status: "dropped", reason: "stale" };
+      wakes.push({ key, ...wake });
+      return { status: "delivered" };
+    },
   },
 };
 
@@ -128,6 +134,8 @@ export const sections = [];
 export const cards = [];
 /** Agent tools the plugin added, by name. */
 export const agentTools = new Map();
+/** What the plugin woke agents with. */
+export const wakes = [];
 /** Run when the harness finishes (plugin effects, Carol's daemon). */
 export const cleanups = [];
 const ctx = {

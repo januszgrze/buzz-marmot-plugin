@@ -29,6 +29,8 @@ export const COMMAND_TIMEOUT_MS = 120_000;
 export const RELAY_SETTLE_MS = 3_000;
 export const CREATE_ATTEMPTS = 3;
 export const POLL_MS = 20_000;
+// How often each agent's chats are checked for a message to wake it for.
+export const WAKE_POLL_MS = 10_000;
 export const STREAM_RESTART_MS = 5_000;
 export const HISTORY_LIMIT = "200";
 export const CHAT_KIND = 9;

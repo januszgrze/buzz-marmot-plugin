@@ -218,6 +218,16 @@ then get four tools:
 | `marmot_chat_read` | The latest messages of one of its chats (up to 200) |
 | `marmot_chat_send` | Sends a text message to one of its chats |
 
+With the setting on, the plugin also wakes an agent that runs on this device
+when someone else writes in one of its encrypted chats or invites it to one,
+so it can answer without being prompted. Buzz wakes an agent in a Buzz
+conversation, so the wake goes to the thread or Solo chat where the agent last
+used a `marmot_` tool; an agent that never used one there isn't woken. The
+wake names the chat, not the message. Several messages close together make
+one wake, messages from your own agents make none, invitations are never
+accepted for the agent, and what arrived while Buzz was closed or the setting
+was off doesn't wake it later.
+
 **Every agent has its own Marmot account.** With the setting on, each agent
 you own that runs on this device gets a Marmot account in your wn home, next
 to yours, with its own key in the same keychain: existing agents when you turn

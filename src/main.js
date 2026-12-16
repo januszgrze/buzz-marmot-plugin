@@ -14,6 +14,7 @@
 import { INITIAL } from "./marmot/session.js";
 import { createAgentAccounts } from "./agents/accounts.js";
 import { createAgentTools } from "./agents/tools.js";
+import { createAgentWakes } from "./agents/wakes.js";
 import { createBinding } from "./binding/directory.js";
 import { createCard } from "./settings/card.js";
 import { createCommunity } from "./community/active.js";
@@ -87,6 +88,7 @@ export function apply(ctx) {
     createJump,
     createAccount,
     createAgentAccounts,
+    createAgentWakes,
     createAgentTools,
   ])
     Object.assign(env, create(env));
