@@ -440,9 +440,16 @@ export function createSession(host, home, store, hooks) {
     if (!created.ok) return { error: errorText(created.error) };
     const id = created.result.account_id;
     const label = name || "Agent";
-    const marked = await wn.run(
-      ["--account", id, "profile", "update", "--name", label, "--display-name", label, "--about", `buzz-agent:${agent}`],
-    );
+    // wn merges into the account's published profile, which a slow relay may
+    // not serve yet: wait for it instead of making another account.
+    let marked;
+    for (let attempt = 0; attempt < CREATE_ATTEMPTS; attempt++) {
+      if (attempt) await sleep(RELAY_SETTLE_MS);
+      marked = await wn.run(
+        ["--account", id, "profile", "update", "--name", label, "--display-name", label, "--about", `buzz-agent:${agent}`],
+      );
+      if (marked.ok || marked.error?.code !== "profile_update_inconclusive") break;
+    }
     if (!marked.ok) {
       await wn.run(["logout", id]);
       return { error: errorText(marked.error) };

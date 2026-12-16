@@ -48,16 +48,17 @@ export function createBinding(env) {
 
   /** Publishes this identity's list of its agents' Marmot accounts unless
    * the relay already has it, so others can invite an agent by its Buzz name
-   * before the agent has run. */
+   * before the agent has run. With agents not allowed, it takes this
+   * device's agents off a list published earlier. */
   async function ensureAgentBindings() {
     const relay = relaySession();
     const buzz = viewer();
-    if (!relay || !buzz || !store.get().account || !agentsAllowed(buzz)) return;
-    const local = Object.entries(accountsOf(buzz).agents ?? {}).map(([agent, found]) => [
-      agent,
-      { account: found.id, npub: found.npub },
-    ]);
-    const key = `${buzz}:${relay.scope ?? ""}:${JSON.stringify(local)}`;
+    if (!relay || !buzz || !store.get().account) return;
+    const mine = accountsOf(buzz).agents ?? {};
+    const local = agentsAllowed(buzz)
+      ? Object.entries(mine).map(([agent, found]) => [agent, { account: found.id, npub: found.npub }])
+      : [];
+    const key = `${buzz}:${relay.scope ?? ""}:${JSON.stringify([Object.keys(mine), local])}`;
     if (listedFor === key) return;
     if (typeof relay.readRemote !== "function" || !relay.outbox?.supports?.(BINDING_KIND)) return;
     listedFor = key;
@@ -67,7 +68,7 @@ export function createBinding(env) {
       ).get(buzz);
       // Another of this identity's devices listed the agents that run there; keep them.
       const kept = [...(current?.agents ?? [])].filter(
-        ([agent]) => !local.some(([mine]) => mine === agent) && agentOwner(agent) === buzz,
+        ([agent]) => !mine[agent] && agentOwner(agent) === buzz,
       );
       const agents = Object.fromEntries([...kept, ...local].sort(([a], [b]) => (a < b ? -1 : 1)));
       const content = JSON.stringify({ v: 1, agents });

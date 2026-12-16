@@ -1,11 +1,21 @@
 // Agent tools: closed until the owner allows them in Settings. Each agent has
 // its own Marmot account: it accepts its own invites, and reads and sends as itself.
-import { AGENTS_D, AGENT_BUZZ, BINDING_D, PEER_BUZZ, TAG_A, VIEWER, log } from "./config.mjs";
+import { AGENTS_D, AGENT_BUZZ, AWAY_AGENT_BUZZ, BINDING_D, PEER_BUZZ, TAG_A, VIEWER, log } from "./config.mjs";
 import { events, publish } from "./relay.mjs";
 import { agentTools, kit, rowIds } from "./buzz.mjs";
 import { h } from "./dom.mjs";
 import { click, waitFor } from "./assert.mjs";
-import { peer } from "./wn.mjs";
+import { peer, pluginHome, reusedHome } from "./wn.mjs";
+
+const agentLists = () => events.filter((e) => e.pubkey === VIEWER && e.kind === 30315 && e.tags.some((t) => t[0] === "d" && t[1] === AGENTS_D));
+const listedNow = () => JSON.parse(agentLists().at(-1)?.content ?? "{}").agents ?? {};
+/** The plugin home's accounts that name `agent` in their profile. */
+const accountsFor = (agent) => pluginHome("accounts", "list").accounts.filter((a) => a.profile?.about === `buzz-agent:${agent}`);
+const setAllowed = async (on) => {
+  const toggle = document.querySelector("#settings input[type=checkbox]");
+  if (toggle.checked !== on) click(toggle);
+  await waitFor(`the agents setting to turn ${on ? "on" : "off"}`, () => document.querySelector("#settings input[type=checkbox]").checked === on, 5_000);
+};
 
 const published = [];
 const client = {
@@ -44,6 +54,9 @@ export async function checkAgentTools(peerGroup, bound) {
 
   const closed = await refused("a call before the owner allowed agents", () => call("marmot_chats_list"));
   if (!/Settings/.test(closed)) throw new Error(`closed: ${closed}`);
+  // With the setting never on: nothing published, and no account made for an agent.
+  if (agentLists().length) throw new Error(`an agent list was published with the setting off: ${agentLists().at(-1).content}`);
+  if (!reusedHome && pluginHome("accounts", "list").accounts.length !== 1) throw new Error("an agent account was made with the setting off");
   const toggle = document.querySelector("#settings input[type=checkbox]");
   if (!toggle || toggle.checked) throw new Error("the agents setting is missing or already on");
   click(toggle);
@@ -72,16 +85,21 @@ export async function checkAgentTools(peerGroup, bound) {
   if (!/another Buzz identity/.test(stranger)) throw new Error(`stranger: ${stranger}`);
 
   // The agent got its own account when Buzz listed it, and the owner published it.
-  const listEvent = await waitFor("the owner's list of agent accounts", () =>
-    events.findLast((e) => e.pubkey === VIEWER && e.kind === 30315 && e.tags.some((t) => t[0] === "d" && t[1] === AGENTS_D) && JSON.parse(e.content).agents[AGENT_BUZZ]),
-  );
-  const listedAgent = JSON.parse(listEvent.content).agents[AGENT_BUZZ];
+  const listedAgent = await waitFor("the owner's list of agent accounts", () => listedNow()[AGENT_BUZZ]);
   if (listedAgent.account === bound.account) throw new Error("the agent shares its owner's Marmot account");
+  // One account per agent that runs here, named in its profile. On a reused
+  // home the plugin has no record of it and finds it by that name instead of
+  // making a second one. An agent on another device gets none.
+  const marked = accountsFor(AGENT_BUZZ);
+  if (marked.length !== 1 || marked[0].account_id !== listedAgent.account) throw new Error(`accounts for the agent: ${JSON.stringify(marked)}`);
+  if (listedNow()[AWAY_AGENT_BUZZ] || accountsFor(AWAY_AGENT_BUZZ).length) throw new Error("an agent on another device got an account here");
+  if (pluginHome("accounts", "list").accounts.length !== 2) throw new Error("the plugin home holds extra accounts");
 
   const first = await call("marmot_chats_list");
   if (first.your_marmot_id !== listedAgent.npub) throw new Error(`the agent's Marmot ID: ${JSON.stringify(first)}`);
   // A reused harness home keeps the agent's account and its chats from earlier runs.
-  if (first.chats.some((c) => c.chat_id === peerGroup)) throw new Error(`the agent lists its owner's chat: ${JSON.stringify(first)}`);
+  if (first.chats.some((c) => c.chat_id === peerGroup) || (!reusedHome && (first.chats.length || first.invitations.length)))
+    throw new Error(`a new agent already has chats: ${JSON.stringify(first)}`);
   const own = await waitFor("the agent's own signed binding", () => published.find((e) => e.kind === 30315 && e.tags.some((t) => t[1] === BINDING_D)), 5_000);
   if (JSON.parse(own.content).account !== listedAgent.account) throw new Error("the agent's binding names another account");
   const notIn = await refused("the owner's chat", () => call("marmot_chat_read", { chat_id: peerGroup }));
@@ -106,5 +124,16 @@ export async function checkAgentTools(peerGroup, bound) {
   const mine = await call("marmot_chat_read", { chat_id: group, limit: 1 });
   if (mine.messages[0]?.from !== "you") throw new Error(`read own: ${JSON.stringify(mine.messages)}`);
   if (rowIds().includes(group)) throw new Error("the agent's chat is listed among the owner's");
+
+  // Off again: the tools close and the agent leaves the published list; its
+  // account stays, and is listed again when the setting comes back on.
+  await setAllowed(false);
+  await waitFor("the agent to leave the published list", () => !listedNow()[AGENT_BUZZ], 30_000);
+  await refused("a call with the setting off again", () => call("marmot_chats_list"));
+  if (accountsFor(AGENT_BUZZ).length !== 1) throw new Error("turning the setting off removed the agent's account");
+  await setAllowed(true);
+  await waitFor("the agent back on the published list", () => listedNow()[AGENT_BUZZ]?.account === listedAgent.account, 30_000);
+  if ((await call("marmot_chats_list")).your_marmot_id !== listedAgent.npub) throw new Error("the agent changed accounts");
+  log(`agent accounts: none with the setting off, one per agent here (${reusedHome ? "found again in a reused home" : "new"}), none for an agent elsewhere`);
   log("agent tools: closed by default; the agent has its own account, accepts, reads and sends as itself");
 }

@@ -52,8 +52,9 @@ export function createAgentAccounts(env) {
    * One that runs on another device has its key, and its account, there. */
   function provision() {
     const owner = viewer();
-    if (!owner || !agentsAllowed(owner) || store.get().phase !== "ready" || typeof agents?.snapshot !== "function") return;
+    if (!owner || store.get().phase !== "ready") return;
     void ensureAgentBindings();
+    if (!agentsAllowed(owner) || typeof agents?.snapshot !== "function") return;
     let snapshot;
     try {
       snapshot = agents.snapshot();

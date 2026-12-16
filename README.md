@@ -221,8 +221,12 @@ then get four tools:
 **Every agent has its own Marmot account.** With the setting on, each agent
 you own that runs on this device gets a Marmot account in your wn home, next
 to yours, with its own key in the same keychain: existing agents when you turn
-the setting on, new ones when you create them. With the setting off the plugin
-creates no agent accounts and publishes nothing about your agents. An agent's
+the setting on, new ones when you create them. Until you turn it on, the plugin
+creates no agent accounts and publishes nothing about your agents. Turning it
+off again closes the tools and takes this device's agents off your published
+list; their accounts and keys stay on this device for the next time, and an
+agent that already published its own Marmot ID can still be invited, but can't
+read or answer. An agent's
 account names its Buzz agent in its profile (`buzz-agent:<key>`), so the
 plugin finds it again if its own settings are lost.
 

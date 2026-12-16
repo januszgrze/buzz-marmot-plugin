@@ -3,7 +3,7 @@
 // to it (patched onto the local relay and file-stored keys).
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { AGENT_BUZZ, COMMUNITY_A, HARNESS_ROOT, LOCAL_RELAY, VIEWER, log } from "./config.mjs";
+import { AGENT_BUZZ, AWAY_AGENT_BUZZ, COMMUNITY_A, HARNESS_ROOT, LOCAL_RELAY, VIEWER, log } from "./config.mjs";
 import { React, createRoot, h } from "./dom.mjs";
 import { relaySession } from "./relay.mjs";
 import { host } from "./wn.mjs";
@@ -85,7 +85,10 @@ const notifications = {
   dockBadge: (badge) => (surfaces.dockBadges.push(badge), () => {}),
   notifyWhileViewing: () => false,
 };
-const ownAgents = [{ pubkey: AGENT_BUZZ, key: AGENT_BUZZ, name: "Scout", owner: VIEWER, place: "here" }];
+const ownAgents = [
+  { pubkey: AGENT_BUZZ, key: AGENT_BUZZ, name: "Scout", owner: VIEWER, place: "here" },
+  { pubkey: AWAY_AGENT_BUZZ, key: AWAY_AGENT_BUZZ, name: "Away", owner: VIEWER, place: "elsewhere" },
+];
 const reflected = {
   sidebarSections: { register: (section) => registerSection(section) },
   ui: kit,
