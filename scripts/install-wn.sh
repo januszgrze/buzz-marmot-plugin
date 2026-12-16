@@ -47,6 +47,7 @@ fi
 if [ -n "${BUILD_DIR:-}" ]; then
   build="$BUILD_DIR"
   mkdir -p "$build"
+  build="$(cd "$build" && pwd)"
 else
   build="$(mktemp -d "${TMPDIR:-/tmp}/wn-build.XXXXXX")"
   trap 'rm -rf "$build"' EXIT INT TERM
@@ -57,6 +58,7 @@ if [ ! -d "$build/mdk/.git" ]; then
   git init -q "$build/mdk"
   git -C "$build/mdk" remote add origin "$MDK_REPO"
 fi
+git -C "$build/mdk" remote set-url origin "$MDK_REPO"
 git -C "$build/mdk" fetch -q --depth 1 origin "$MDK_REF"
 git -C "$build/mdk" checkout -q --detach FETCH_HEAD
 
