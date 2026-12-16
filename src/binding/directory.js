@@ -66,9 +66,10 @@ export function createBinding(env) {
       const current = newestAgentLists(
         await relay.readRemote([{ kinds: [BINDING_KIND], authors: [buzz], "#d": [AGENTS_D], limit: 5 }]),
       ).get(buzz);
-      // Another of this identity's devices listed the agents that run there; keep them.
+      // Another of this identity's devices listed the agents that run there; keep them,
+      // also while Buzz doesn't know the agent here.
       const kept = [...(current?.agents ?? [])].filter(
-        ([agent]) => !mine[agent] && agentOwner(agent) === buzz,
+        ([agent]) => !mine[agent] && (agentOwner(agent) ?? buzz) === buzz,
       );
       const agents = Object.fromEntries([...kept, ...local].sort(([a], [b]) => (a < b ? -1 : 1)));
       const content = JSON.stringify({ v: 1, agents });

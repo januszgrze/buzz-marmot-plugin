@@ -961,7 +961,7 @@ function createBinding(env) {
         await relay.readRemote([{ kinds: [BINDING_KIND], authors: [buzz], "#d": [AGENTS_D], limit: 5 }])
       ).get(buzz);
       const kept = [...current?.agents ?? []].filter(
-        ([agent]) => !mine[agent] && agentOwner(agent) === buzz
+        ([agent]) => !mine[agent] && (agentOwner(agent) ?? buzz) === buzz
       );
       const agents = Object.fromEntries([...kept, ...local].sort(([a], [b]) => a < b ? -1 : 1));
       const content = JSON.stringify({ v: 1, agents });
