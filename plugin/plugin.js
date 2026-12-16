@@ -2996,7 +2996,7 @@ function createJump(env) {
   let lastSig = "";
   function entriesKey() {
     const list = entries();
-    const sig = list.map((item) => `${item.id}:${item.title}:${item.unread}:${item.invite}:${item.src ?? ""}`).join("|");
+    const sig = list.map((item) => `${item.id}:${item.title}:${item.names.join(",")}:${item.unread}:${item.invite}:${item.src ?? ""}`).join("|");
     if (sig !== lastSig) {
       lastSig = sig;
       lastList = list;
