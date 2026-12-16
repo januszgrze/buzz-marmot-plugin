@@ -1238,6 +1238,7 @@ function createNames(env) {
   function chatTitle(state, chat, profiles) {
     const others = state.members[chat.id];
     if (!others?.length) return chat.name;
+    if (others.length > 1 && chat.name !== "Untitled chat") return chat.name;
     return others.map((member) => {
       const pubkey = buzzOf(state, member);
       return HEX_KEY.test(pubkey) && profiles.get(pubkey)?.name?.trim() ? profiles.get(pubkey).name.trim() : null;
@@ -2682,7 +2683,8 @@ function createChatActions(env) {
       if (problem === null) {
         toast("Chat renamed");
         onClose();
-      } else setError(problem ?? "Marmot is not ready yet.");
+      } else if (problem?.includes("not_group_admin")) setError("Only the chat's admins can rename it.");
+      else setError(problem ?? "Marmot is not ready yet.");
     };
     return h(
       Dialog,
