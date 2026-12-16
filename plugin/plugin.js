@@ -248,6 +248,8 @@ function createSession(host, home, store, hooks) {
     if (stopped) return;
     set({ phase: "failed", error, step: step ?? store.get().step });
   }
+  const AGENT_MARK = /^buzz-agent:([0-9a-f]{64})$/;
+  const agentOf = (row) => AGENT_MARK.exec(row.profile?.about ?? "")?.[1];
   async function localAccounts() {
     const listed = await wn.run(["accounts", "list"]);
     if (!listed.ok) return listed;
@@ -259,7 +261,7 @@ function createSession(host, home, store, hooks) {
     const local = listed.result;
     const saved = hooks.owner?.();
     const agents = new Set(hooks.agentAccounts?.() ?? []);
-    const mine = local.filter((a) => !agents.has(a.account_id));
+    const mine = local.filter((a) => !agents.has(a.account_id) && !agentOf(a));
     let found = local.find((a) => a.account_id === saved) ?? (mine.length === 1 ? mine[0] : null);
     if (!found && mine.length) {
       const bound = await hooks.bound?.();
@@ -554,13 +556,26 @@ function createSession(host, home, store, hooks) {
     await refresh();
     return { groupId, warning };
   }
-  async function createAgentAccount(name) {
+  async function createAgentAccount(agent2, name) {
     if (!account() || stopped) return { error: "Marmot is not ready yet." };
     const created = await createAccount2();
     if (!created.ok) return { error: errorText(created.error) };
     const id = created.result.account_id;
-    if (name) await wn.run(["--account", id, "profile", "update", "--name", name, "--display-name", name]);
+    const label = name || "Agent";
+    const marked = await wn.run(
+      ["--account", id, "profile", "update", "--name", label, "--display-name", label, "--about", `buzz-agent:${agent2}`]
+    );
+    if (!marked.ok) {
+      await wn.run(["logout", id]);
+      return { error: errorText(marked.error) };
+    }
     return { id, npub: created.result.npub };
+  }
+  async function agentAccount(agent2) {
+    const listed = await localAccounts();
+    if (!listed.ok) return void 0;
+    const found = listed.result.find((a) => agentOf(a) === agent2);
+    return found ? { id: found.account_id, npub: found.npub } : null;
   }
   async function hasAccount(id) {
     const listed = await localAccounts();
@@ -616,6 +631,7 @@ function createSession(host, home, store, hooks) {
     viewing,
     send,
     createAgentAccount,
+    agentAccount,
     hasAccount,
     agent,
     accept,
@@ -632,7 +648,7 @@ function createSession(host, home, store, hooks) {
 
 // src/agents/accounts.js
 function createAgentAccounts(env) {
-  const { ctx, store, viewer, accountsOf, setAccounts, ensureAgentBindings } = env;
+  const { ctx, store, prefs, viewer, agentsAllowed, accountsOf, setAccounts, ensureAgentBindings } = env;
   const agents = ctx.reflect.get("agents");
   let queue = Promise.resolve();
   const making = /* @__PURE__ */ new Map();
@@ -649,7 +665,9 @@ function createAgentAccounts(env) {
       if (!session || store.get().phase !== "ready" || viewer() !== owner) return { error: "Marmot is not ready yet." };
       const saved = accountsOf(owner).agents?.[agent];
       if (saved && await session.hasAccount(saved.id) !== false) return saved;
-      const created = await session.createAgentAccount(name);
+      const kept = await session.agentAccount(agent);
+      if (kept === void 0) return { error: "Marmot is not ready yet." };
+      const created = kept ?? await session.createAgentAccount(agent, name);
       if (created.error) {
         failed.set(key, Date.now());
         return created;
@@ -666,7 +684,7 @@ function createAgentAccounts(env) {
   }
   function provision() {
     const owner = viewer();
-    if (!owner || store.get().phase !== "ready" || typeof agents?.snapshot !== "function") return;
+    if (!owner || !agentsAllowed(owner) || store.get().phase !== "ready" || typeof agents?.snapshot !== "function") return;
     void ensureAgentBindings();
     let snapshot;
     try {
@@ -676,13 +694,13 @@ function createAgentAccounts(env) {
     }
     const saved = accountsOf(owner).agents ?? {};
     for (const agent of [...snapshot?.agents ?? [], ...snapshot?.running ?? []])
-      if (agent?.owner === owner && HEX_KEY.test(agent.pubkey ?? "") && !saved[agent.pubkey] && !agent.deleting && !(Date.now() - (failed.get(`${owner}:${agent.pubkey}`) ?? 0) < RETRY_MS))
+      if (agent?.owner === owner && agent.place === "here" && HEX_KEY.test(agent.pubkey ?? "") && !saved[agent.pubkey] && !agent.deleting && !(Date.now() - (failed.get(`${owner}:${agent.pubkey}`) ?? 0) < RETRY_MS))
         void ensureAgentAccount(agent.pubkey, agent.name).catch(() => {
         });
   }
   ctx.effect(() => {
     provision();
-    const stops = [store.subscribe(provision)];
+    const stops = [store.subscribe(provision), prefs.subscribe(provision)];
     if (typeof agents?.subscribe === "function") stops.push(agents.subscribe(provision));
     return () => {
       for (const stop of stops) stop();
@@ -890,7 +908,7 @@ function newestBindings(events) {
 
 // src/binding/directory.js
 function createBinding(env) {
-  const { ctx, store, relaySession, viewer, accountsOf } = env;
+  const { ctx, store, relaySession, viewer, accountsOf, agentsAllowed } = env;
   let boundFor = null;
   let listedFor = null;
   const resetBinding = () => {
@@ -925,12 +943,12 @@ function createBinding(env) {
   async function ensureAgentBindings() {
     const relay = relaySession();
     const buzz = viewer();
-    if (!relay || !buzz || !store.get().account) return;
-    const agents = Object.fromEntries(
-      Object.entries(accountsOf(buzz).agents ?? {}).sort(([a], [b]) => a < b ? -1 : 1).map(([agent, found]) => [agent, { account: found.id, npub: found.npub }])
-    );
-    const content = JSON.stringify({ v: 1, agents });
-    const key = `${buzz}:${relay.scope ?? ""}:${content}`;
+    if (!relay || !buzz || !store.get().account || !agentsAllowed(buzz)) return;
+    const local = Object.entries(accountsOf(buzz).agents ?? {}).map(([agent, found]) => [
+      agent,
+      { account: found.id, npub: found.npub }
+    ]);
+    const key = `${buzz}:${relay.scope ?? ""}:${JSON.stringify(local)}`;
     if (listedFor === key) return;
     if (typeof relay.readRemote !== "function" || !relay.outbox?.supports?.(BINDING_KIND)) return;
     listedFor = key;
@@ -938,6 +956,11 @@ function createBinding(env) {
       const current = newestAgentLists(
         await relay.readRemote([{ kinds: [BINDING_KIND], authors: [buzz], "#d": [AGENTS_D], limit: 5 }])
       ).get(buzz);
+      const kept = [...current?.agents ?? []].filter(
+        ([agent]) => !local.some(([mine]) => mine === agent) && agentOwner(agent) === buzz
+      );
+      const agents = Object.fromEntries([...kept, ...local].sort(([a], [b]) => a < b ? -1 : 1));
+      const content = JSON.stringify({ v: 1, agents });
       const same = current && current.agents.size === Object.keys(agents).length && [...current.agents].every(([agent, found]) => agents[agent]?.account === found.account);
       if (!same && (current || Object.keys(agents).length))
         relay.outbox.send({
@@ -2476,7 +2499,7 @@ function createSettings(env) {
   );
   const hasAgents = () => typeof ctx.reflect.get("agents")?.addTool === "function";
   const AGENTS_TITLE = "Let my agents use encrypted chats";
-  const AGENTS_NOTE = "Each of your agents has its own Marmot account. With this on, an agent can accept invitations to encrypted chats and read and send in the chats it joined, as itself. It never sees your own chats unless it is invited to them.";
+  const AGENTS_NOTE = "With this on, each of your agents on this device gets its own Marmot account, published so others can invite it. An agent can accept invitations to encrypted chats and read and send in the chats it joined, as itself. It never sees your own chats unless it is invited to them.";
   function HostSettings({ state, profile, agents }) {
     const { SettingsGroup, PreferenceRow, Switch } = kit();
     const npub = state.account?.npub;
@@ -2803,7 +2826,7 @@ function createToField(env) {
     }, [relay, query, open]);
     const picked = new Set(selected.map((person) => person.pubkey));
     const options = result.people.filter(
-      (person) => person.pubkey !== me && !picked.has(person.pubkey) && !person.isAgent
+      (person) => person.pubkey !== me && !picked.has(person.pubkey)
     );
     const pick = (person) => {
       onChange([...selected, person]);

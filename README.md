@@ -218,11 +218,13 @@ then get four tools:
 | `marmot_chat_read` | The latest messages of one of its chats (up to 200) |
 | `marmot_chat_send` | Sends a text message to one of its chats |
 
-**Every agent has its own Marmot account.** When Buzz lists an agent you own
-(right after you create it, or the first time the plugin runs with it), the
-plugin creates a Marmot account for it in your wn home, next to yours, with
-its own key in the same keychain. The plugin does this whether or not the
-setting above is on; the setting only gates the tools.
+**Every agent has its own Marmot account.** With the setting on, each agent
+you own that runs on this device gets a Marmot account in your wn home, next
+to yours, with its own key in the same keychain: existing agents when you turn
+the setting on, new ones when you create them. With the setting off the plugin
+creates no agent accounts and publishes nothing about your agents. An agent's
+account names its Buzz agent in its profile (`buzz-agent:<key>`), so the
+plugin finds it again if its own settings are lost.
 
 - An agent is in a chat only once someone invites it: pick the agent in
   **New chat**'s To field like a person. Its messages are its own, shown with

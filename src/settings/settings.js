@@ -17,7 +17,7 @@ export function createSettings(env) {
   const hasAgents = () => typeof ctx.reflect.get("agents")?.addTool === "function";
   const AGENTS_TITLE = "Let my agents use encrypted chats";
   const AGENTS_NOTE =
-    "Each of your agents has its own Marmot account. With this on, an agent can accept invitations to encrypted chats and read and send in the chats it joined, as itself. It never sees your own chats unless it is invited to them.";
+    "With this on, each of your agents on this device gets its own Marmot account, published so others can invite it. An agent can accept invitations to encrypted chats and read and send in the chats it joined, as itself. It never sees your own chats unless it is invited to them.";
 
   /** Buzz's settings rows: the key with Copy, its link, storage and relays. */
   function HostSettings({ state, profile, agents }) {

@@ -4,7 +4,7 @@ import { AGENTS_D, BINDING_D, BINDING_KIND, DIRECTORY_LIMIT } from "../shared/co
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createBinding(env) {
-  const { ctx, store, relaySession, viewer, accountsOf } = env;
+  const { ctx, store, relaySession, viewer, accountsOf, agentsAllowed } = env;
   let boundFor = null;
   let listedFor = null;
   const resetBinding = () => {
@@ -52,14 +52,12 @@ export function createBinding(env) {
   async function ensureAgentBindings() {
     const relay = relaySession();
     const buzz = viewer();
-    if (!relay || !buzz || !store.get().account) return;
-    const agents = Object.fromEntries(
-      Object.entries(accountsOf(buzz).agents ?? {})
-        .sort(([a], [b]) => (a < b ? -1 : 1))
-        .map(([agent, found]) => [agent, { account: found.id, npub: found.npub }]),
-    );
-    const content = JSON.stringify({ v: 1, agents });
-    const key = `${buzz}:${relay.scope ?? ""}:${content}`;
+    if (!relay || !buzz || !store.get().account || !agentsAllowed(buzz)) return;
+    const local = Object.entries(accountsOf(buzz).agents ?? {}).map(([agent, found]) => [
+      agent,
+      { account: found.id, npub: found.npub },
+    ]);
+    const key = `${buzz}:${relay.scope ?? ""}:${JSON.stringify(local)}`;
     if (listedFor === key) return;
     if (typeof relay.readRemote !== "function" || !relay.outbox?.supports?.(BINDING_KIND)) return;
     listedFor = key;
@@ -67,6 +65,12 @@ export function createBinding(env) {
       const current = newestAgentLists(
         await relay.readRemote([{ kinds: [BINDING_KIND], authors: [buzz], "#d": [AGENTS_D], limit: 5 }]),
       ).get(buzz);
+      // Another of this identity's devices listed the agents that run there; keep them.
+      const kept = [...(current?.agents ?? [])].filter(
+        ([agent]) => !local.some(([mine]) => mine === agent) && agentOwner(agent) === buzz,
+      );
+      const agents = Object.fromEntries([...kept, ...local].sort(([a], [b]) => (a < b ? -1 : 1)));
+      const content = JSON.stringify({ v: 1, agents });
       const same =
         current &&
         current.agents.size === Object.keys(agents).length &&

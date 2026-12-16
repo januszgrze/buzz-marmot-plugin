@@ -80,7 +80,8 @@ export async function checkAgentTools(peerGroup, bound) {
 
   const first = await call("marmot_chats_list");
   if (first.your_marmot_id !== listedAgent.npub) throw new Error(`the agent's Marmot ID: ${JSON.stringify(first)}`);
-  if (first.chats.length || first.invitations.length) throw new Error(`a new agent already has chats: ${JSON.stringify(first)}`);
+  // A reused harness home keeps the agent's account and its chats from earlier runs.
+  if (first.chats.some((c) => c.chat_id === peerGroup)) throw new Error(`the agent lists its owner's chat: ${JSON.stringify(first)}`);
   const own = await waitFor("the agent's own signed binding", () => published.find((e) => e.kind === 30315 && e.tags.some((t) => t[1] === BINDING_D)), 5_000);
   if (JSON.parse(own.content).account !== listedAgent.account) throw new Error("the agent's binding names another account");
   const notIn = await refused("the owner's chat", () => call("marmot_chat_read", { chat_id: peerGroup }));

@@ -57,6 +57,11 @@ export function createSession(host, home, store, hooks) {
     set({ phase: "failed", error, step: step ?? store.get().step });
   }
 
+  // An agent's account names its Buzz agent in its profile, so the home says
+  // whose each account is even when the plugin's own record is lost.
+  const AGENT_MARK = /^buzz-agent:([0-9a-f]{64})$/;
+  const agentOf = (row) => AGENT_MARK.exec(row.profile?.about ?? "")?.[1];
+
   async function localAccounts() {
     const listed = await wn.run(["accounts", "list"]);
     if (!listed.ok) return listed;
@@ -72,7 +77,7 @@ export function createSession(host, home, store, hooks) {
     const local = listed.result;
     const saved = hooks.owner?.();
     const agents = new Set(hooks.agentAccounts?.() ?? []);
-    const mine = local.filter((a) => !agents.has(a.account_id));
+    const mine = local.filter((a) => !agents.has(a.account_id) && !agentOf(a));
     let found = local.find((a) => a.account_id === saved) ?? (mine.length === 1 ? mine[0] : null);
     if (!found && mine.length) {
       const bound = await hooks.bound?.();
@@ -429,13 +434,29 @@ export function createSession(host, home, store, hooks) {
 
   /** A new Marmot account for one of this identity's agents, in this home
    * and daemon, with its own key in the same keychain. */
-  async function createAgentAccount(name) {
+  async function createAgentAccount(agent, name) {
     if (!account() || stopped) return { error: "Marmot is not ready yet." };
     const created = await createAccount();
     if (!created.ok) return { error: errorText(created.error) };
     const id = created.result.account_id;
-    if (name) await wn.run(["--account", id, "profile", "update", "--name", name, "--display-name", name]);
+    const label = name || "Agent";
+    const marked = await wn.run(
+      ["--account", id, "profile", "update", "--name", label, "--display-name", label, "--about", `buzz-agent:${agent}`],
+    );
+    if (!marked.ok) {
+      await wn.run(["logout", id]);
+      return { error: errorText(marked.error) };
+    }
     return { id, npub: created.result.npub };
+  }
+
+  /** The local account already made for Buzz agent `agent`: `{ id, npub }`,
+   * null when there is none, undefined when the home can't be read. */
+  async function agentAccount(agent) {
+    const listed = await localAccounts();
+    if (!listed.ok) return undefined;
+    const found = listed.result.find((a) => agentOf(a) === agent);
+    return found ? { id: found.account_id, npub: found.npub } : null;
   }
 
   /** Whether `id` is still a local account here; null when that can't be read. */
@@ -503,6 +524,7 @@ export function createSession(host, home, store, hooks) {
     viewing,
     send,
     createAgentAccount,
+    agentAccount,
     hasAccount,
     agent,
     accept,
