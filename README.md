@@ -18,6 +18,8 @@ plugin/manifest.json   plugin id marmot.chats; one host grant: the "wn" program
 plugin/plugin.js       the built plugin (one ES module; generated, committed)
 src/                   the plugin's source, bundled by `npm run build` (esbuild)
 scripts/install-wn.sh  builds MDK's wn and wnd from source and installs them (macOS, Linux)
+scripts/marmot-agent.sh  encrypted chats from the command line, for agents outside Buzz
+docs/agent-setup-prompt.md  a prompt that has a coding agent install all of this for you
 dev/validate.mjs       manifest, bundle and source checks that mirror Buzz's installer rules
 dev/harness.mjs        runs plugin.js headlessly against real wn (jsdom + React)
 dev/harness/           the harness's Buzz stand-in, wn helpers and test groups
@@ -57,7 +59,8 @@ dev/strfry.conf        that relay's config
   **⌘⇧K** (Ctrl+Shift+K) opens a quick view to jump to one.
 - The **account menu** has **Marmot ID**, to see and copy your key.
 - If `wn` can't start, a Buzz notice says so, with **Try again**.
-- **Settings → Plugins → Encrypted chats** shows your Marmot ID and its status.
+- **Settings → Plugins → Encrypted chats** shows your Marmot ID and its status,
+  and lets your Buzz agents use encrypted chats (see [Agents](#agents)).
 
 All of it uses Buzz's own controls (menus, popovers, dialogs, settings rows,
 avatars, badges, empty and loading states, toasts) so it matches the rest of
@@ -75,6 +78,13 @@ service.
   already has it.
 - MDK's `wn` and `wnd` installed where Buzz can find them (see below).
 - Network access to the Marmot relay `wss://relay.us.whitenoise.chat`.
+
+## Quick setup with a coding agent
+
+If you use a coding agent (Claude Code, Codex, Cursor, …), paste it the prompt
+in [docs/agent-setup-prompt.md](docs/agent-setup-prompt.md): it checks your
+machine, builds `wn`, opens the plugin's install dialog in Buzz and verifies
+the result. The sections below are the same steps by hand.
 
 ## Install `wn` and `wnd` (build from source)
 
@@ -194,6 +204,44 @@ buzz-community/v1 wss://buzz.example.com
 Chats without that line (created by other Marmot apps such as White Noise, or
 by older versions of this plugin) are untagged. **… → Show untagged chats**
 lists untagged chats and chats tagged for other communities too.
+
+## Agents
+
+**Agents in Buzz.** Turn on **Let my agents use encrypted chats** in
+**Settings → Plugins → Encrypted chats** (off by default). Your Buzz agents
+then get three tools:
+
+| Tool | What it does |
+| --- | --- |
+| `marmot_chats_list` | Your encrypted chats: id, name, members, unread count |
+| `marmot_chat_read` | The latest messages of one chat (up to 200); doesn't mark it read |
+| `marmot_chat_send` | Sends a text message to one chat |
+
+Agents act through **your** Marmot account: the other members see an agent's
+message as yours, and an agent can read every chat you have accepted. They
+can't accept invitations, create chats or change members. The decrypted text
+an agent reads goes to that agent's model provider like the rest of its
+context, so leave this off for chats that must stay on your devices.
+
+**Agents outside Buzz.** A coding agent or script gets its own Marmot account
+with `scripts/marmot-agent.sh`, which wraps `wn` with its own home
+(`~/.marmot-agent`) and prints JSON:
+
+```sh
+sh scripts/marmot-agent.sh setup              # once: daemon, account, prints its npub
+sh scripts/marmot-agent.sh invites            # after someone invites that npub from Buzz
+sh scripts/marmot-agent.sh accept <chat_id>
+sh scripts/marmot-agent.sh read <chat_id> 20
+sh scripts/marmot-agent.sh send <chat_id> "on it"
+sh scripts/marmot-agent.sh watch <chat_id>    # new messages as JSON lines
+```
+
+To reach it from Buzz, start a new encrypted chat and paste the agent's npub
+in **To:**. It can also start the chat itself:
+`BUZZ_COMMUNITY=wss://buzz.example.com sh scripts/marmot-agent.sh new "name" <your npub>`
+(the tag makes Buzz list the chat in that community). By default its key is a
+file readable only by you inside its home, for machines with no keyring;
+`WN_SECRET_STORE=keychain` uses the system keyring instead.
 
 ## Known limitations
 
