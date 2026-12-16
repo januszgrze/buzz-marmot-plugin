@@ -152,6 +152,7 @@ export function createAgentTools(env) {
           from: message.own ? "you" : person(state, message.from),
           at: iso(message.at),
           text: message.text,
+          ...(message.replyTo && { reply_to: message.replyTo }),
         })),
       });
     },
@@ -166,6 +167,7 @@ export function createAgentTools(env) {
       properties: {
         chat_id: chatIdSchema,
         text: { type: "string", description: "The message, as plain text or Markdown." },
+        reply_to: { type: "string", pattern: "^[0-9a-f]{64}$", description: "Optional: the id of a message from marmot_chat_read to reply to." },
       },
       required: ["chat_id", "text"],
       additionalProperties: false,
@@ -176,8 +178,9 @@ export function createAgentTools(env) {
       const text = typeof args.text === "string" ? args.text.trim() : "";
       if (!text) throw new Error("text is empty");
       if (new TextEncoder().encode(text).length > MAX_TEXT_BYTES) throw new Error("text is longer than 32 KiB");
+      if (args.reply_to !== undefined && !HEX_KEY.test(args.reply_to)) throw new Error("reply_to must be a message id from marmot_chat_read");
       if (client?.signal?.aborted) throw new Error("cancelled");
-      const sent = await as.send(id, text);
+      const sent = await as.send(id, text, args.reply_to);
       if (sent.error) throw new Error(sent.error);
       return reply({ sent: true, chat_id: id });
     },

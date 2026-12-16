@@ -97,13 +97,31 @@ function chatRow(chat) {
   };
 }
 function messageRow(message) {
+  const preview = message.reply_preview;
   return {
     id: message.message_id,
     from: message.from,
     own: message.direction === "sent",
     text: message.plaintext ?? "",
-    at: message.received_at || message.recorded_at || 0
+    at: message.received_at || message.timeline_at || message.recorded_at || 0,
+    // A raw reply names its parent in a `q` tag, as wn sends it.
+    replyTo: message.reply_to_message_id ?? tagged(message.tags, "q") ?? null,
+    quote: preview?.message_id_hex ? { id: preview.message_id_hex, from: preview.sender, text: preview.plaintext ?? "" } : null,
+    reactions: reactionRows(message.reactions)
   };
+}
+var tagged = (tags, name) => Array.isArray(tags) ? tags.find((tag) => Array.isArray(tag) && tag[0] === name && tag[1])?.[1] : void 0;
+function toggled(reactions, emoji, me, adding) {
+  const next = reactions.map((r) => r.emoji === emoji ? { ...r, senders: r.senders.filter((s) => s !== me) } : r).filter((r) => r.senders.length);
+  if (!adding) return next;
+  const at = next.findIndex((r) => r.emoji === emoji);
+  return at < 0 ? [...next, { emoji, senders: [me] }] : next.map((r, index) => index === at ? { ...r, senders: [...r.senders, me] } : r);
+}
+function reactionRows(summary) {
+  const first = /* @__PURE__ */ new Map();
+  for (const each of summary?.user_reactions ?? [])
+    if (!first.has(each.emoji) || each.reacted_at < first.get(each.emoji)) first.set(each.emoji, each.reacted_at);
+  return Object.entries(summary?.by_emoji ?? {}).filter(([emoji, senders]) => emoji && Array.isArray(senders) && senders.length).map(([emoji, senders]) => ({ emoji, senders: [...new Set(senders)] })).sort((a, b) => (first.get(a.emoji) ?? Number.MAX_SAFE_INTEGER) - (first.get(b.emoji) ?? Number.MAX_SAFE_INTEGER));
 }
 
 // src/marmot/home.js
@@ -446,13 +464,20 @@ function createSession(host, home, store, hooks) {
     }
   }
   async function loadMessages(groupId) {
-    const listed = await wn.run(
-      as("messages", "list", groupId, "--limit", HISTORY_LIMIT)
-    );
+    let listed = await wn.run(as("messages", "timeline", "list", groupId, "--limit", HISTORY_LIMIT));
+    if (!listed.ok && !stopped) listed = await wn.run(as("messages", "list", groupId, "--limit", HISTORY_LIMIT));
     if (stopped) return;
     if (!listed.ok) return set({ notice: errorText(listed.error) });
-    const rows = listed.result.messages.filter((m) => m.kind === CHAT_KIND).map(messageRow);
+    const rows = listed.result.messages.filter((m) => m.kind === CHAT_KIND && !m.deleted).map(messageRow);
     set((s) => ({ messages: { ...s.messages, [groupId]: rows } }));
+  }
+  const reloads = /* @__PURE__ */ new Map();
+  function reloadSoon(groupId) {
+    clearTimeout(reloads.get(groupId));
+    reloads.set(groupId, setTimeout(() => {
+      reloads.delete(groupId);
+      void loadMessages(groupId);
+    }, 250));
   }
   async function loadMembers(groupId) {
     if (membersLoading.has(groupId)) return;
@@ -487,8 +512,8 @@ function createSession(host, home, store, hooks) {
             appendMessage(groupId, result.message);
             hooks.author(result.message.from);
             if (viewing(groupId)) void markRead(groupId);
-          } else if (result?.type === "message_delete") {
-            void loadMessages(groupId);
+          } else if (result?.type === "message" || result?.type === "message_delete") {
+            reloadSoon(groupId);
           }
         },
         () => {
@@ -546,12 +571,41 @@ function createSession(host, home, store, hooks) {
   function closeChat() {
     set({ selected: null });
   }
-  async function send(groupId, text) {
-    const sent = await wn.run(as("messages", "send", "--group", groupId, text));
+  async function send(groupId, text, replyTo) {
+    const reply = replyTo ? ["--reply-to", replyTo] : [];
+    const sent = await wn.run(as("messages", "send", "--group", groupId, ...reply, text));
     if (!sent.ok) return errorText(sent.error);
     await loadMessages(groupId);
     scheduleRefresh();
     return null;
+  }
+  let reacting = Promise.resolve();
+  function toggleReaction(groupId, messageId, emoji) {
+    const me = account()?.id;
+    const message = store.get().messages[groupId]?.find((m) => m.id === messageId);
+    if (!me || !message || stopped) return Promise.resolve("Marmot is not ready yet.");
+    const mine = message.reactions.filter((r) => r.senders.includes(me)).map((r) => r.emoji);
+    const adding = !mine.includes(emoji);
+    set((s) => ({
+      messages: {
+        ...s.messages,
+        [groupId]: s.messages[groupId].map(
+          (m) => m.id === messageId ? { ...m, reactions: toggled(m.reactions, emoji, me, adding) } : m
+        )
+      }
+    }));
+    const steps = adding ? [["react", emoji]] : [["unreact"], ...mine.filter((e) => e !== emoji).map((e) => ["react", e])];
+    const work = reacting.then(async () => {
+      for (const [verb, ...rest] of steps) {
+        const done = await wn.run(as("messages", verb, groupId, messageId, ...rest));
+        if (!done.ok) return errorText(done.error);
+      }
+      return null;
+    });
+    reacting = work.then(async () => {
+      if (!stopped) await loadMessages(groupId);
+    });
+    return work;
   }
   async function checkKey(key) {
     if (!account() || stopped) return { error: "Marmot is not ready yet." };
@@ -673,13 +727,14 @@ function createSession(host, home, store, hooks) {
           messages: r.messages.filter((m) => m.kind === CHAT_KIND).slice(-limit).map(messageRow)
         }))
       ),
-      send: (groupId, text) => result(["messages", "send", "--group", groupId, text], () => ({}))
+      send: (groupId, text, replyTo) => result(["messages", "send", "--group", groupId, ...replyTo ? ["--reply-to", replyTo] : [], text], () => ({}))
     };
   }
   function stop() {
     stopped = true;
     clearInterval(poll);
     clearTimeout(refreshTimer);
+    for (const timer of reloads.values()) clearTimeout(timer);
     chatFeed?.kill();
     messageFeed?.kill();
   }
@@ -695,6 +750,7 @@ function createSession(host, home, store, hooks) {
     markUnread,
     viewing,
     send,
+    toggleReaction,
     createAgentAccount,
     agentAccount,
     hasAccount,
@@ -949,7 +1005,8 @@ function createAgentTools(env) {
           id: message.id,
           from: message.own ? "you" : person(state, message.from),
           at: iso(message.at),
-          text: message.text
+          text: message.text,
+          ...message.replyTo && { reply_to: message.replyTo }
         }))
       });
     }
@@ -961,7 +1018,8 @@ function createAgentTools(env) {
       type: "object",
       properties: {
         chat_id: chatIdSchema,
-        text: { type: "string", description: "The message, as plain text or Markdown." }
+        text: { type: "string", description: "The message, as plain text or Markdown." },
+        reply_to: { type: "string", pattern: "^[0-9a-f]{64}$", description: "Optional: the id of a message from marmot_chat_read to reply to." }
       },
       required: ["chat_id", "text"],
       additionalProperties: false
@@ -972,8 +1030,9 @@ function createAgentTools(env) {
       const text = typeof args.text === "string" ? args.text.trim() : "";
       if (!text) throw new Error("text is empty");
       if (new TextEncoder().encode(text).length > MAX_TEXT_BYTES) throw new Error("text is longer than 32 KiB");
+      if (args.reply_to !== void 0 && !HEX_KEY.test(args.reply_to)) throw new Error("reply_to must be a message id from marmot_chat_read");
       if (client?.signal?.aborted) throw new Error("cancelled");
-      const sent = await as.send(id, text);
+      const sent = await as.send(id, text, args.reply_to);
       if (sent.error) throw new Error(sent.error);
       return reply({ sent: true, chat_id: id });
     }
@@ -1546,7 +1605,7 @@ function createCommunity(env) {
 
 // src/conversation/conversation.js
 function createConversation(env) {
-  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents, MessageMenu, ForwardDialog } = env;
+  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents, MessageMenu, ForwardDialog, ReactionButton, ReplyButton, Reactions, Quote, ReplyContext } = env;
   function Conversation({ state, chat, relay }) {
     const messages = state.messages[chat.id];
     const me = viewer();
@@ -1579,16 +1638,42 @@ function createConversation(env) {
     people.sort((a, b) => Number(!!b.src) - Number(!!a.src));
     const invited = chat.pending || state.invites.some((invite) => invite.id === chat.id);
     const held = state.held[chat.id];
+    const account = state.account?.id;
     const [forwarding, setForwarding] = React.useState(null);
-    const actions = React.useMemo(
-      () => invited ? null : new Map(
-        (messages ?? []).map((message) => {
-          const props = { groupId: chat.id, message, unread: unreadFrom(messages, held, message.id), forward: setForwarding };
-          return [message.id, { props, menu: h(MessageMenu, props) }];
-        })
-      ),
-      [messages, held, chat.id, invited]
+    const [replying, setReplying] = React.useState(null);
+    const [focusRequest, setFocusRequest] = React.useState(0);
+    const nameOf = (sender) => personName(profiles, sender === account ? me : buzzOf(state, sender));
+    const reply = React.useCallback(
+      (id) => {
+        setReplying(id);
+        setFocusRequest((count) => count + 1);
+      },
+      []
     );
+    const actions = React.useMemo(() => {
+      if (invited) return null;
+      const list = messages ?? [];
+      const byId = new Map(list.map((message) => [message.id, message]));
+      return new Map(
+        list.map((message) => {
+          const props = { groupId: chat.id, message, unread: unreadFrom(list, held, message.id), forward: setForwarding };
+          const react = (hold) => h(ReactionButton, { key: "react", groupId: chat.id, messageId: message.id, hold });
+          const parent = message.replyTo && (byId.get(message.replyTo) ?? message.quote ?? { id: message.replyTo, text: "" });
+          return [
+            message.id,
+            {
+              props,
+              menu: h(MessageMenu, props),
+              quick: react(),
+              tools: (hold) => [react(hold), h(ReplyButton, { key: "reply", onClick: () => reply(message.id) })],
+              above: parent ? h(Quote, { quote: parent, name: parent.from ? nameOf(parent.from) : "Unknown" }) : null,
+              below: message.reactions.length ? h(Reactions, { groupId: chat.id, message, me: account, name: nameOf }) : null
+            }
+          ];
+        })
+      );
+    }, [messages, held, chat.id, invited, profiles, state.directory, account]);
+    const replyingTo = replying && messages?.find((message) => message.id === replying);
     const lastOwn = [...messages ?? []].reverse().find((m) => m.own)?.id;
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
@@ -1597,9 +1682,10 @@ function createConversation(env) {
       if (!content || !env.session) return;
       setBusy(true);
       setError(null);
-      const problem = await env.session.send(chat.id, content);
+      const problem = await env.session.send(chat.id, content, replyingTo?.id);
       setBusy(false);
       if (problem) setError(problem);
+      else setReplying(null);
     };
     const body = h(
       "div",
@@ -1613,6 +1699,7 @@ function createConversation(env) {
           relay,
           me,
           actions,
+          reply,
           loading: messages === void 0,
           empty: h(EmptyState, {
             title: "No messages yet.",
@@ -1628,6 +1715,8 @@ function createConversation(env) {
           channelId: `marmot:${chat.id}`,
           channelName: title,
           label: `Message ${title}`,
+          focusRequest,
+          replyContext: replyingTo && h(ReplyContext, { name: nameOf(replyingTo.from), text: replyingTo.text, cancel: () => setReplying(null) }),
           submission: {
             // A new own message moves the key, which clears the composer.
             draftKey: `marmot.chats:${chat.id}:${lastOwn ?? "first"}`,
@@ -2455,7 +2544,7 @@ function openMenu(anchor, title, entries, onClosed) {
   const win = doc.defaultView;
   const label = `More actions for ${title}`;
   const frame = (callback) => win.requestAnimationFrame ? win.requestAnimationFrame(callback) : win.setTimeout(callback, 16);
-  const EDGE = 8;
+  const EDGE2 = 8;
   const layers = [];
   let sub = null;
   let closed = false;
@@ -2480,8 +2569,8 @@ function openMenu(anchor, title, entries, onClosed) {
     popup.setAttribute("role", "menu");
     popup.setAttribute("aria-label", ariaLabel);
     popup.tabIndex = -1;
-    popup.style.setProperty("--available-height", `${win.innerHeight - 2 * EDGE}px`);
-    popup.style.setProperty("--available-width", `${win.innerWidth - 2 * EDGE}px`);
+    popup.style.setProperty("--available-height", `${win.innerHeight - 2 * EDGE2}px`);
+    popup.style.setProperty("--available-width", `${win.innerWidth - 2 * EDGE2}px`);
     popup.style.setProperty("--transform-origin", side === "bottom" ? "top right" : "top left");
     positioner.append(popup);
     doc.body.append(positioner);
@@ -2491,10 +2580,10 @@ function openMenu(anchor, title, entries, onClosed) {
     const height = popup.offsetHeight;
     let left = side === "bottom" ? rect.right - width : rect.right + 4;
     let top = side === "bottom" ? rect.bottom + 4 : rect.top - 4;
-    if (side === "right" && left + width > win.innerWidth - EDGE) left = rect.left - 4 - width;
-    if (side === "bottom" && top + height > win.innerHeight - EDGE) top = rect.top - 4 - height;
-    left = Math.max(EDGE, Math.min(left, win.innerWidth - EDGE - width));
-    top = Math.max(EDGE, Math.min(top, win.innerHeight - EDGE - height));
+    if (side === "right" && left + width > win.innerWidth - EDGE2) left = rect.left - 4 - width;
+    if (side === "bottom" && top + height > win.innerHeight - EDGE2) top = rect.top - 4 - height;
+    left = Math.max(EDGE2, Math.min(left, win.innerWidth - EDGE2 - width));
+    top = Math.max(EDGE2, Math.min(top, win.innerHeight - EDGE2 - height));
     Object.assign(positioner.style, { left: `${left}px`, top: `${top}px`, visibility: "" });
     popup.setAttribute("data-starting-style", "");
     frame(() => frame(() => popup.removeAttribute("data-starting-style")));
@@ -3042,7 +3131,7 @@ function createTimeline(env) {
   const stacks = (previous, current) => !!previous && !!current && previous.authorId === current.authorId && current.createdAt >= previous.createdAt && current.createdAt - previous.createdAt <= STACK_SECONDS && sameDay(previous.createdAt, current.createdAt);
   const noLink = () => false;
   const noMedia = () => void 0;
-  function Timeline({ rows, profiles, relay, me, actions, loading, empty }) {
+  function Timeline({ rows, profiles, relay, me, actions, reply, loading, empty }) {
     const scroller = React.useRef(null);
     const pinned = React.useRef(true);
     const last = rows.at(-1)?.id;
@@ -3091,19 +3180,23 @@ function createTimeline(env) {
             width: "min(100%, var(--timeline-measure))"
           }
         },
-        rows.map(
-          (row, index) => h(
+        rows.map((row, index) => {
+          const extra = actions?.get(row.id);
+          return h(
             "li",
             { key: row.id },
             h(
               MessageFrame,
-              { actions: actions?.get(row.id)?.props },
+              { actions: extra?.props, tools: extra?.tools, above: extra?.above, below: extra?.below },
               // No `session` or `scope`: the rows stay read-only, so no reaction,
               // edit, report or read-state write can reach the Buzz relay. The
-              // plugin's own actions join Buzz's "…" menu as `overflowItems`.
+              // plugin's own actions join Buzz's toolbar: Add reaction as
+              // `quickControls`, Reply through `onReply`, the rest in "…".
               h(ui.Message, {
                 row,
-                overflowItems: actions?.get(row.id)?.menu,
+                overflowItems: extra?.menu,
+                quickControls: extra?.quick,
+                onReply: extra ? reply : void 0,
                 profile: profiles.get(row.authorId),
                 participantProfiles: profiles,
                 references: relay,
@@ -3117,8 +3210,8 @@ function createTimeline(env) {
                 stackNext: stacks(row, rows[index + 1])
               })
             )
-          )
-        )
+          );
+        })
       ),
       h("div", { "aria-hidden": true, style: { height: "var(--space-8)" } })
     );
@@ -3895,19 +3988,61 @@ function createMessageActions(env) {
           "--floating-inset": "var(--space-half)"
         }
       },
-      tools,
+      tools?.(setOpen),
       h(ToolButton, { label: "More message actions", icon: DotsIcon, buttonRef: more, "aria-haspopup": "menu", onClick: toggle })
     );
   }
   let native;
   const CHECK_MS = 300;
-  function MessageFrame({ actions, tools, children }) {
+  function useEdges(ref, measure) {
+    const [edges, setEdges] = React.useState(null);
+    React.useLayoutEffect(() => {
+      const frame = ref.current;
+      if (!measure || !frame) return void 0;
+      const read = () => {
+        const anchor = frame.querySelector("[data-message-action-anchor]");
+        if (!anchor) return;
+        const box = frame.getBoundingClientRect();
+        const at = anchor.getBoundingClientRect();
+        const end = !!frame.querySelector("[data-viewer-message]");
+        setEdges((now) => {
+          const next = { start: Math.round(at.left - box.left), end: Math.round(box.right - at.right), own: end };
+          return now && now.start === next.start && now.end === next.end && now.own === next.own ? now : next;
+        });
+      };
+      read();
+      const observer = typeof ResizeObserver === "function" ? new ResizeObserver(read) : null;
+      observer?.observe(frame);
+      return () => observer?.disconnect();
+    }, [measure]);
+    return edges;
+  }
+  const beside = (edges, order) => ({
+    order,
+    display: "flex",
+    justifyContent: edges?.own ? "flex-end" : "flex-start",
+    paddingInlineStart: edges && !edges.own ? edges.start : 0,
+    paddingInlineEnd: edges?.own ? edges.end : 0
+  });
+  function MessageFrame({ actions, tools, above, below, children }) {
     const ref = React.useRef(null);
     const [near, setNear] = React.useState(false);
     const [open, setOpen] = React.useState(false);
     const [own, setOwn] = React.useState(false);
     const [place, setPlace] = React.useState(null);
     const shown = !!actions && own && (near || open);
+    const edges = useEdges(ref, !!(above || below));
+    React.useLayoutEffect(() => {
+      const row = ref.current?.querySelector(":scope > [data-message-id]");
+      const message = row?.lastElementChild;
+      if (!row || !message) return void 0;
+      row.style.display = above ? "contents" : "";
+      message.style.order = above ? "2" : "";
+      return () => {
+        row.style.display = "";
+        message.style.order = "";
+      };
+    }, [!!above]);
     React.useEffect(() => {
       if (!near || !actions || native === true) return void 0;
       if (native === false) setOwn(true);
@@ -3933,13 +4068,15 @@ function createMessageActions(env) {
       "div",
       {
         ref,
-        style: { position: "relative" },
+        style: { position: "relative", ...above && { display: "flex", flexDirection: "column" } },
         onPointerEnter: () => setNear(true),
         onPointerLeave: () => setNear(false),
         onFocus: () => setNear(true),
         onBlur: (event) => !event.currentTarget.contains(event.relatedTarget) && setNear(false)
       },
       children,
+      above && h("div", { style: beside(edges, 1) }, above),
+      below && h("div", { style: beside(edges, 3) }, below),
       shown && place && h(FallbackBar, { actions, place, tools, setOpen })
     );
   }
@@ -4048,6 +4185,309 @@ function createMessageActions(env) {
     );
   }
   return { MessageMenu, MessageFrame, ToolButton, ForwardDialog };
+}
+
+// src/conversation/emoji-picker.js
+var EMOJI = [
+  "👍",
+  "❤️",
+  "😂",
+  "🎉",
+  "😮",
+  "😢",
+  "🙏",
+  "🔥",
+  "👀",
+  "✅",
+  "💯",
+  "🙌",
+  "👏",
+  "🤔",
+  "😅",
+  "😍",
+  "🥳",
+  "😎",
+  "🤝",
+  "💪",
+  "✨",
+  "🚀",
+  "💡",
+  "⭐",
+  "😊",
+  "🙂",
+  "😉",
+  "😆",
+  "🤣",
+  "😭",
+  "😬",
+  "🙃",
+  "😴",
+  "🤯",
+  "😱",
+  "😡",
+  "👎",
+  "👋",
+  "🫡",
+  "🤞",
+  "☕",
+  "🍕",
+  "🎂",
+  "🌟",
+  "💜",
+  "💚",
+  "💙",
+  "🖤"
+];
+var COLUMNS = 8;
+var EDGE = 8;
+function openPicker(anchor, pick, onClosed) {
+  const doc = anchor.ownerDocument;
+  const win = doc.defaultView;
+  let closed = false;
+  const positioner = doc.createElement("div");
+  positioner.className = "buzz-popover-positioner";
+  Object.assign(positioner.style, { position: "fixed", left: "0", top: "0", visibility: "hidden" });
+  const popup = doc.createElement("div");
+  popup.className = "buzz-popover-popup text-body";
+  popup.setAttribute("data-buzz-ui", "");
+  popup.setAttribute("data-size", "default");
+  popup.setAttribute("data-padding", "list");
+  popup.setAttribute("role", "dialog");
+  popup.setAttribute("aria-label", "Add reaction");
+  popup.tabIndex = -1;
+  const grid = doc.createElement("div");
+  Object.assign(grid.style, { display: "grid", gridTemplateColumns: `repeat(${COLUMNS}, auto)`, gap: "var(--space-half)" });
+  const buttons = EMOJI.map((emoji) => {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "buzz-button";
+    for (const [key, value] of Object.entries({
+      "data-buzz-ui": "",
+      "data-variant": "ghost",
+      "data-size": "sm",
+      "data-button-shape": "icon",
+      "data-icon-variant": "ghost",
+      "data-icon-shape": "control",
+      "data-icon-size": "sm",
+      "aria-label": emoji
+    }))
+      button.setAttribute(key, value);
+    button.tabIndex = -1;
+    const label = doc.createElement("span");
+    label.className = "buzz-button-label";
+    label.style.fontSize = "1.25rem";
+    label.style.lineHeight = "1";
+    label.textContent = emoji;
+    button.append(label);
+    button.addEventListener("click", () => {
+      close(true);
+      pick(emoji);
+    });
+    grid.append(button);
+    return button;
+  });
+  popup.append(grid);
+  positioner.append(popup);
+  doc.body.append(positioner);
+  const rect = anchor.getBoundingClientRect();
+  const width = popup.offsetWidth;
+  const height = popup.offsetHeight;
+  let top = rect.bottom + 4;
+  const below = top + height <= win.innerHeight - EDGE;
+  if (!below) top = rect.top - 4 - height;
+  const left = Math.max(EDGE, Math.min(rect.right - width, win.innerWidth - EDGE - width));
+  popup.setAttribute("data-side", below ? "bottom" : "top");
+  popup.style.setProperty("--transform-origin", below ? "top right" : "bottom right");
+  Object.assign(positioner.style, { left: `${left}px`, top: `${Math.max(EDGE, top)}px`, visibility: "" });
+  popup.setAttribute("data-starting-style", "");
+  win.requestAnimationFrame(() => win.requestAnimationFrame(() => popup.removeAttribute("data-starting-style")));
+  const focus = (index) => buttons[(index + buttons.length) % buttons.length].focus({ preventScroll: true });
+  popup.addEventListener("keydown", (event) => {
+    const at = buttons.indexOf(doc.activeElement);
+    const moves = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: COLUMNS, ArrowUp: -COLUMNS };
+    if (event.key in moves) focus(at < 0 ? 0 : at + moves[event.key]);
+    else if (event.key === "Home") focus(0);
+    else if (event.key === "End") focus(-1);
+    else if (event.key === "Escape") close(true);
+    else if (event.key === "Tab") return close(false);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  const outside = (event) => {
+    if (!positioner.contains(event.target) && !anchor.contains(event.target)) close(false);
+  };
+  const scrolled = (event) => {
+    if (!positioner.contains(event.target)) close(false);
+  };
+  const blurred = () => close(false);
+  function close(restoreFocus) {
+    if (closed) return;
+    closed = true;
+    popup.setAttribute("data-ending-style", "");
+    win.setTimeout(() => positioner.remove(), 150);
+    doc.removeEventListener("pointerdown", outside, true);
+    doc.removeEventListener("scroll", scrolled, true);
+    win.removeEventListener("blur", blurred);
+    win.removeEventListener("resize", blurred);
+    anchor.setAttribute("aria-expanded", "false");
+    if (restoreFocus) anchor.focus({ preventScroll: true });
+    onClosed();
+  }
+  anchor.setAttribute("aria-expanded", "true");
+  focus(0);
+  doc.addEventListener("pointerdown", outside, true);
+  doc.addEventListener("scroll", scrolled, true);
+  win.addEventListener("blur", blurred);
+  win.addEventListener("resize", blurred);
+  return close;
+}
+
+// src/conversation/reactions.js
+var GLYPHS2 = {
+  react: ["M20.985 12.528a9 9 0 1 0 -8.45 8.456", "M16 19h6", "M19 16v6", "M9 10h.01", "M15 10h.01", "M9.5 15c.658 .64 1.56 1 2.5 1s1.842 -.36 2.5 -1"],
+  reply: ["M8 9h8", "M8 13h6", "M9 18h-3a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-3l-3 3l-3 -3z"],
+  quote: ["M9 14l-4 -4l4 -4", "M5 10h11a4 4 0 1 1 0 8h-1"],
+  close: ["M18 6l-12 12", "M6 6l12 12"]
+};
+var reactors = (senders, me, name) => [...senders].sort((a, b) => Number(b === me) - Number(a === me)).map((s) => s === me ? "You" : name(s));
+function createReactions(env) {
+  const { React, h, Svg, ToolButton, toast } = env;
+  const drawn = (paths, size = "1em") => () => h(Svg, { size }, paths.map((d) => h("path", { key: d, d })));
+  const ReactIcon = drawn(GLYPHS2.react);
+  const ReplyIcon = drawn(GLYPHS2.reply);
+  const QuoteIcon = drawn(GLYPHS2.quote, 14);
+  const CloseIcon = drawn(GLYPHS2.close, 16);
+  const toggle = (groupId, messageId, emoji) => env.session?.toggleReaction(groupId, messageId, emoji).then((problem) => problem && toast(problem, "error"));
+  function ReactionButton({ groupId, messageId, hold, label = "Add reaction" }) {
+    const ref = React.useRef(null);
+    const close = React.useRef(null);
+    React.useEffect(() => () => close.current?.(false), []);
+    const open = () => {
+      if (close.current) return close.current(true);
+      hold?.(true);
+      close.current = openPicker(ref.current, (emoji) => void toggle(groupId, messageId, emoji), () => {
+        close.current = null;
+        hold?.(false);
+      });
+    };
+    return h(ToolButton, { label, icon: ReactIcon, buttonRef: ref, "aria-haspopup": "dialog", "aria-expanded": false, onClick: open });
+  }
+  const ReplyButton = ({ onClick }) => h(ToolButton, { label: "Reply", icon: ReplyIcon, onClick });
+  const chip = (mine) => ({
+    display: "inline-flex",
+    maxWidth: "100%",
+    borderRadius: "var(--radius-capsule)",
+    background: mine ? "var(--reaction-self-surface, var(--affordance-reaction-self))" : "var(--reaction-surface, var(--affordance-reaction))"
+  });
+  function Reactions({ groupId, message, me, name }) {
+    if (!message.reactions.length) return null;
+    return h(
+      "div",
+      {
+        role: "group",
+        "aria-label": "Reactions",
+        style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-1)", marginTop: "var(--space-1h)", userSelect: "none" }
+      },
+      message.reactions.map((reaction) => {
+        const mine = reaction.senders.includes(me);
+        const grouped = reaction.senders.length > 1;
+        const who = reactors(reaction.senders, me, name).join(", ");
+        const size = grouped ? "caption" : "sm";
+        return h(
+          "span",
+          { key: reaction.emoji, className: "buzz-compact-controls", style: chip(mine) },
+          h(
+            "button",
+            {
+              type: "button",
+              "data-buzz-ui": "",
+              className: "buzz-button",
+              "data-variant": "plain",
+              "data-size": size,
+              "data-button-shape": grouped ? "capsule" : "icon",
+              ...!grouped && { "data-icon-variant": "plain", "data-icon-shape": "control", "data-icon-size": size },
+              "aria-pressed": mine,
+              "aria-label": `${reaction.emoji}: ${grouped ? `${reaction.senders.length} people` : who}`,
+              title: who,
+              style: { color: mine ? "var(--reaction-self-ink, var(--text-reaction-self))" : "var(--reaction-ink, var(--text-standard))" },
+              onClick: () => void toggle(groupId, message.id, reaction.emoji)
+            },
+            h(
+              "span",
+              { className: "buzz-button-label", style: { display: "inline-flex", alignItems: "center", gap: "var(--space-1)" } },
+              h("span", { "aria-hidden": true, style: { fontSize: "var(--text-caption)", lineHeight: 1 } }, reaction.emoji),
+              grouped && h("span", { className: "text-caption", style: { fontVariantNumeric: "tabular-nums" } }, reaction.senders.length)
+            )
+          )
+        );
+      }),
+      h("span", { style: chip(false) }, h(ReactionButton, { groupId, messageId: message.id }))
+    );
+  }
+  const quoteText = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 };
+  function Quote({ quote, name }) {
+    const text = quote.text?.replace(/\s+/g, " ").trim();
+    const show = () => {
+      const target = globalThis.document?.querySelector(`[data-message-id="${quote.id}"]`);
+      target?.scrollIntoView({ block: "center", behavior: "smooth" });
+    };
+    return h(
+      "button",
+      {
+        type: "button",
+        className: "text-caption",
+        "aria-label": `Reply to ${name}: ${text || "message"}. Show it`,
+        onClick: show,
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "var(--space-1h)",
+          maxWidth: "min(100%, 32rem)",
+          margin: "0 0 var(--space-1)",
+          padding: "var(--space-1) var(--space-2)",
+          border: 0,
+          borderInlineStart: "2px solid var(--border-standard)",
+          borderRadius: "var(--radius-control)",
+          background: "var(--surface-inset)",
+          color: "var(--text-subtle)",
+          font: "inherit",
+          textAlign: "start",
+          cursor: "pointer"
+        }
+      },
+      h(QuoteIcon),
+      h("span", { style: { color: "var(--text-standard)", fontWeight: 600, flex: "none" } }, name),
+      h("span", { style: quoteText }, text || "Original message unavailable")
+    );
+  }
+  function ReplyContext({ name, text, cancel }) {
+    return h(
+      "div",
+      {
+        className: "text-caption",
+        style: {
+          display: "flex",
+          alignItems: "center",
+          gap: "var(--space-2)",
+          padding: "var(--space-2) var(--space-3)",
+          paddingInlineEnd: "var(--space-2)",
+          color: "var(--text-standard)",
+          background: "var(--surface-inset)",
+          borderRadius: "var(--radius-control)"
+        }
+      },
+      h(Svg, { size: 18 }, GLYPHS2.quote.map((d) => h("path", { key: d, d }))),
+      h(
+        "div",
+        { style: { display: "flex", gap: "var(--space-1)", flex: 1, minWidth: 0 } },
+        h("span", { style: { flex: "none" } }, "Replying to ", h("strong", null, name)),
+        text && h("span", { style: { ...quoteText, color: "var(--text-subtle)" } }, text.replace(/\s+/g, " "))
+      ),
+      h(ToolButton, { label: "Cancel reply", icon: CloseIcon, onClick: cancel })
+    );
+  }
+  return { ReactionButton, ReplyButton, Reactions, Quote, ReplyContext };
 }
 
 // src/surfaces/entries.js
@@ -4633,6 +5073,7 @@ function apply(ctx) {
     createAgentActivity,
     createWorking,
     createMessageActions,
+    createReactions,
     createTimeline,
     createHeader,
     createConversation,

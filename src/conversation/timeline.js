@@ -88,7 +88,7 @@ export function createTimeline(env) {
   const noMedia = () => undefined;
 
   /** Messages.module.css `.feed`, `.edge`, the centered `ol` and `.timelineEnd`. */
-  function Timeline({ rows, profiles, relay, me, actions, loading, empty }) {
+  function Timeline({ rows, profiles, relay, me, actions, reply, loading, empty }) {
     const scroller = React.useRef(null);
     const pinned = React.useRef(true);
     const last = rows.at(-1)?.id;
@@ -140,19 +140,23 @@ export function createTimeline(env) {
               width: "min(100%, var(--timeline-measure))",
             },
           },
-          rows.map((row, index) =>
-            h(
+          rows.map((row, index) => {
+            const extra = actions?.get(row.id);
+            return h(
               "li",
               { key: row.id },
               h(
                 MessageFrame,
-                { actions: actions?.get(row.id)?.props },
+                { actions: extra?.props, tools: extra?.tools, above: extra?.above, below: extra?.below },
                 // No `session` or `scope`: the rows stay read-only, so no reaction,
                 // edit, report or read-state write can reach the Buzz relay. The
-                // plugin's own actions join Buzz's "…" menu as `overflowItems`.
+                // plugin's own actions join Buzz's toolbar: Add reaction as
+                // `quickControls`, Reply through `onReply`, the rest in "…".
                 h(ui.Message, {
                   row,
-                  overflowItems: actions?.get(row.id)?.menu,
+                  overflowItems: extra?.menu,
+                  quickControls: extra?.quick,
+                  onReply: extra ? reply : undefined,
                   profile: profiles.get(row.authorId),
                   participantProfiles: profiles,
                   references: relay,
@@ -166,8 +170,8 @@ export function createTimeline(env) {
                   stackNext: stacks(row, rows[index + 1]),
                 }),
               ),
-            ),
-          ),
+            );
+          }),
         ),
       h("div", { "aria-hidden": true, style: { height: "var(--space-8)" } }),
     );
