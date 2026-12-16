@@ -226,7 +226,7 @@ export function createChatActions(env) {
                   if (problem?.includes("deplete group admins"))
                     return "You're this chat's only admin, so you can't leave it yet.";
                   if (problem?.includes("admin_policy"))
-                    return "Admins can't leave a chat. Ask another admin to remove you as admin first.";
+                    return "You're an admin of this chat, so you can't leave it yet.";
                   return problem;
                 }),
               }),
