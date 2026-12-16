@@ -51,7 +51,7 @@ const refused = async (what, run) => {
 /** The tools for the viewer's agent; `peerGroup` is the owner's chat, `bound` the owner's binding. */
 export async function checkAgentTools(peerGroup, bound) {
   const names = [...agentTools.keys()].sort().join();
-  if (names !== "marmot_chat_accept,marmot_chat_read,marmot_chat_send,marmot_chats_list") throw new Error(`agent tools: ${names}`);
+  if (names !== "marmot_chat_accept,marmot_chat_read,marmot_chat_send,marmot_chats_list,marmot_wake_status") throw new Error(`agent tools: ${names}`);
   for (const tool of agentTools.values())
     if (!/^[a-z][a-z0-9_]{0,63}$/.test(tool.name) || tool.inputSchema.additionalProperties !== false)
       throw new Error(`agent tool ${tool.name} is malformed`);

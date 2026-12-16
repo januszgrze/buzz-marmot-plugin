@@ -3,6 +3,7 @@
 // someone invites it, and its messages are its own, not its owner's. Off
 // until the owner allows it.
 import { BINDING_D, BINDING_KIND, HEX, HEX_KEY } from "../shared/constants.js";
+import { iso } from "../shared/format.js";
 
 const MAX_READ = 200;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -51,7 +52,7 @@ export function createAgentTools(env) {
     const account = await ensureAgentAccount(client.pubkey);
     if (account.error) throw new Error(`Could not set up your Marmot account: ${account.error}`);
     void bind(client, account);
-    env.agentWakes?.place(client.pubkey, context);
+    env.agentWakes?.place(client.pubkey, context, client.key);
     return { account, as: env.session.agent(account.id) };
   }
 
@@ -71,7 +72,6 @@ export function createAgentTools(env) {
   }
 
   const reply = (value) => JSON.stringify(value, null, 2);
-  const iso = (at) => (at ? new Date(at > 1e12 ? at : at * 1000).toISOString() : null);
   /** A Marmot member as the Buzz pubkey bound to it, when one is. */
   const person = (state, member) => {
     const buzz = buzzOf(state, member);
@@ -179,6 +179,17 @@ export function createAgentTools(env) {
       const sent = await as.send(id, text);
       if (sent.error) throw new Error(sent.error);
       return reply({ sent: true, chat_id: id });
+    },
+  });
+
+  agents.addTool({
+    name: "marmot_wake_status",
+    description:
+      "Show how the plugin last checked your encrypted chats to wake you for new messages: when it checked, why it skipped you, what it decided per chat, where it wakes you and how your last wake went. No message text. Use it when your owner asks why you weren't woken.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async call(client, context) {
+      await ready(client, context);
+      return reply(env.agentWakes?.status(client.pubkey) ?? { wakes: "This Buzz can't wake agents for plugins." });
     },
   });
   return {};

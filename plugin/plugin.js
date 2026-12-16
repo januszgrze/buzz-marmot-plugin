@@ -202,6 +202,7 @@ function createRunner(host, cwd) {
 function shortKey(key) {
   return key ? `${key.slice(0, 10)}…${key.slice(-6)}` : "";
 }
+var iso = (at) => at ? new Date(at > 1e12 ? at : at * 1e3).toISOString() : null;
 
 // src/marmot/session.js
 var INITIAL = Object.freeze({
@@ -754,7 +755,7 @@ function createAgentTools(env) {
     const account = await ensureAgentAccount(client.pubkey);
     if (account.error) throw new Error(`Could not set up your Marmot account: ${account.error}`);
     void bind(client, account);
-    env.agentWakes?.place(client.pubkey, context);
+    env.agentWakes?.place(client.pubkey, context, client.key);
     return { account, as: env.session.agent(account.id) };
   }
   async function chatId(as, args) {
@@ -769,7 +770,6 @@ function createAgentTools(env) {
     return id;
   }
   const reply = (value) => JSON.stringify(value, null, 2);
-  const iso = (at) => at ? new Date(at > 1e12 ? at : at * 1e3).toISOString() : null;
   const person = (state, member) => {
     const buzz = buzzOf(state, member);
     return buzz === member ? { marmot: member } : { buzz, marmot: member };
@@ -870,6 +870,15 @@ function createAgentTools(env) {
       return reply({ sent: true, chat_id: id });
     }
   });
+  agents.addTool({
+    name: "marmot_wake_status",
+    description: "Show how the plugin last checked your encrypted chats to wake you for new messages: when it checked, why it skipped you, what it decided per chat, where it wakes you and how your last wake went. No message text. Use it when your owner asks why you weren't woken.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async call(client, context) {
+      await ready(client, context);
+      return reply(env.agentWakes?.status(client.pubkey) ?? { wakes: "This Buzz can't wake agents for plugins." });
+    }
+  });
   return {};
 }
 
@@ -881,16 +890,21 @@ function createAgentWakes(env) {
   const { ctx, store, viewer, agentsAllowed, accountsOf, setAccounts, loadDirectory } = env;
   const agents = ctx.reflect.get("agents");
   const watched = /* @__PURE__ */ new Map();
+  let lastPoll = null;
+  const report = /* @__PURE__ */ new Map();
   let polling = false;
-  function place(agent, context) {
+  function place(agent, context, membership) {
     const owner = viewer();
     const saved = accountsOf(owner).agents?.[agent];
     const channel = context?.channel;
     if (!saved || typeof channel !== "string" || !channel || !(context.root || context.topLevel)) return;
     const root = !context.topLevel && HEX_KEY.test(context.root ?? "") ? context.root : void 0;
     if (!root && !context.topLevel) return;
-    if (saved.wake?.channel === channel && saved.wake?.root === root) return;
-    setAccounts(owner, { agents: { ...accountsOf(owner).agents, [agent]: { ...saved, wake: { channel, ...root && { root } } } } });
+    const key = typeof membership === "string" && membership.startsWith(agent) ? membership : void 0;
+    if (saved.wake?.channel === channel && saved.wake?.root === root && saved.wake?.key === key) return;
+    setAccounts(owner, {
+      agents: { ...accountsOf(owner).agents, [agent]: { ...saved, wake: { channel, ...root && { root }, ...key && { key } } } }
+    });
   }
   function read(agent, chat, id) {
     const state = watched.get(`${viewer()}:${agent}`);
@@ -906,28 +920,44 @@ function createAgentWakes(env) {
       return false;
     }
   }
-  async function wake(owner, agent, text) {
+  const noted = (key) => {
+    if (!report.has(key)) report.set(key, { chats: {} });
+    return report.get(key);
+  };
+  async function wake(owner, agent, text, about) {
+    const outcome = await attempt(owner, agent, text);
+    noted(`${owner}:${agent.pubkey}`).wake = { at: iso(Date.now()), ...about, outcome };
+    return outcome === "delivered" || outcome.endsWith("plain wake sent");
+  }
+  async function attempt(owner, agent, text) {
     const at = accountsOf(owner).agents?.[agent.pubkey]?.wake;
-    if (!at) return false;
+    if (!at) return "no wake target: the agent has not used a marmot_ tool in a thread or Solo chat";
+    const { key = agent.key, ...where } = at;
     const current = () => viewer() === owner && agentsAllowed(owner);
     try {
       if (agents.supportsGuardedWake === true) {
-        const done = await agents.wake(agent.key, { ...at, text }, { current });
-        if (done?.status === "delivered") return true;
-        if (done?.reason !== "refused") return false;
+        const done = await agents.wake(key, { ...where, text }, { current });
+        if (done?.status === "delivered") return "delivered";
+        if (done?.reason !== "refused") return `dropped: ${done?.reason ?? done?.status ?? "no answer"}`;
       }
-      if (!current()) return false;
-      agents.wake(agent.key, { ...at, text });
-      return true;
-    } catch {
-      return false;
+      if (!current()) return "dropped: stale";
+      agents.wake(key, { ...where, text });
+      return agents.supportsGuardedWake === true ? "refused, plain wake sent" : "plain wake sent";
+    } catch (error) {
+      return `error: ${error?.message ?? error}`;
     }
   }
   async function check(owner, agent, account, siblings) {
+    const key = `${owner}:${agent.pubkey}`;
+    const seen = noted(key);
+    seen.at = iso(Date.now());
+    seen.skipped = void 0;
     const as = env.session?.agent(account.id);
     const listed = await as?.chats();
-    if (!listed || listed.error) return;
-    const key = `${owner}:${agent.pubkey}`;
+    if (!listed || listed.error) {
+      seen.skipped = `chats: ${listed?.error ?? "Marmot is not ready yet."}`;
+      return;
+    }
     let state = watched.get(key);
     const baseline = !state;
     if (!state) watched.set(key, state = { at: /* @__PURE__ */ new Map(), newest: /* @__PURE__ */ new Map(), invites: /* @__PURE__ */ new Set(), woken: /* @__PURE__ */ new Map() });
@@ -936,27 +966,42 @@ function createAgentWakes(env) {
       if (baseline || await wake(
         owner,
         agent,
-        `You were invited to an encrypted (Marmot) chat, chat_id ${invite.id}. See marmot_chats_list; accept with marmot_chat_accept only if your owner would expect it.`
+        `You were invited to an encrypted (Marmot) chat, chat_id ${invite.id}. See marmot_chats_list; accept with marmot_chat_accept only if your owner would expect it.`,
+        { invite_id: invite.id }
       ))
         state.invites.add(invite.id);
     }
     for (const chat of listed.chats) {
       if (state.at.get(chat.id) === chat.at) continue;
-      const recent = (await as.read(chat.id, RECENT)).messages;
+      const decide = (decision) => seen.chats[chat.id] = { activity: iso(chat.at), decided: iso(Date.now()), decision };
+      const page = await as.read(chat.id, RECENT);
+      const recent = page.messages;
       const latest = recent?.at(-1);
-      if (!latest) continue;
+      if (!latest) {
+        decide(page.error ? `read: ${page.error}` : "no messages");
+        continue;
+      }
       const from = Math.max(recent.findIndex((m) => m.id === state.newest.get(chat.id)), recent.findLastIndex((m) => m.own));
       const others = baseline ? [] : recent.slice(from + 1).filter((m) => !m.own && !siblings.has(m.from));
       const woken = (state.woken.get(chat.id) ?? []).filter((at) => Date.now() - at < HOUR_MS);
-      if (others.length && woken.length >= HOURLY) continue;
+      if (others.length && woken.length >= HOURLY) {
+        decide("hourly wake limit reached");
+        continue;
+      }
       if (others.some((m) => !isAgent(m.from))) await loadDirectory();
       const news = others.some((m) => !isAgent(m.from));
       if (news && !await wake(
         owner,
         agent,
-        `New message in your encrypted (Marmot) chat, chat_id ${chat.id}. Read it with marmot_chat_read and, if it calls for an answer, answer in that chat with marmot_chat_send. Keep its text out of this conversation.`
-      ))
+        `New message in your encrypted (Marmot) chat, chat_id ${chat.id}. Read it with marmot_chat_read and, if it calls for an answer, answer in that chat with marmot_chat_send. Keep its text out of this conversation.`,
+        { chat_id: chat.id }
+      )) {
+        decide("not woken (see last_wake), tried again next check");
         continue;
+      }
+      decide(
+        news ? "woken" : baseline ? "baseline: already there when watching started" : others.length ? "only agents' messages" : "nothing new from people"
+      );
       if (news) state.woken.set(chat.id, [...woken, Date.now()]);
       state.at.set(chat.id, chat.at);
       state.newest.set(chat.id, latest.id);
@@ -965,31 +1010,59 @@ function createAgentWakes(env) {
   async function poll() {
     const owner = viewer();
     if (!owner || !agentsAllowed(owner)) watched.clear();
-    if (polling || !owner || store.get().phase !== "ready" || !agentsAllowed(owner)) return;
+    const skipped = !owner ? "no Buzz identity" : !agentsAllowed(owner) ? "agents setting is off" : store.get().phase !== "ready" ? `encrypted chats not ready: ${store.get().phase}` : void 0;
+    if (skipped) lastPoll = { at: iso(Date.now()), skipped };
+    else if (polling) lastPoll.still_running = iso(Date.now());
+    if (skipped || polling) return;
     polling = true;
+    const run = lastPoll = { at: iso(Date.now()) };
     try {
       const saved = accountsOf(owner).agents ?? {};
       const siblings = new Set(Object.values(saved).map((account) => account.id));
       const seen = /* @__PURE__ */ new Set();
       const snapshot = agents.snapshot();
+      run.agents = snapshot?.status;
       for (const key of watched.keys()) if (!key.startsWith(`${owner}:`)) watched.delete(key);
       for (const agent of [...snapshot?.running ?? [], ...snapshot?.agents ?? []]) {
-        const account = saved[agent?.pubkey];
-        if (!account || agent.owner !== owner || agent.place !== "here" || agent.deleting || seen.has(agent.pubkey)) continue;
+        if (agent?.owner !== owner || seen.has(agent.pubkey)) continue;
+        const account = saved[agent.pubkey];
+        const why = agent.place !== "here" ? `runs ${agent.place}, not on this device` : agent.deleting ? "being deleted" : !account ? "no Marmot account yet" : void 0;
+        if (why) {
+          Object.assign(noted(`${owner}:${agent.pubkey}`), { at: iso(Date.now()), skipped: why });
+          continue;
+        }
         seen.add(agent.pubkey);
         await check(owner, agent, account, siblings);
       }
-    } catch {
+    } catch (error) {
+      run.error = String(error?.message ?? error);
     } finally {
+      run.finished = iso(Date.now());
       polling = false;
     }
+  }
+  function status(agent) {
+    const owner = viewer();
+    const seen = report.get(`${owner}:${agent}`);
+    const { key: membership, ...target } = accountsOf(owner).agents?.[agent]?.wake ?? {};
+    const skipped = seen ? seen.skipped : lastPoll?.finished && "not among the agents Buzz runs here for you";
+    return {
+      checks_every_seconds: WAKE_POLL_MS / 1e3,
+      guarded_wakes: agents.supportsGuardedWake === true,
+      last_poll: lastPoll,
+      wake_target: target.channel ? { ...target, ...membership && { membership } } : null,
+      last_check: seen?.at ?? null,
+      ...skipped && { skipped },
+      chats: Object.entries(seen?.chats ?? {}).map(([id, chat]) => ({ chat_id: id, ...chat })),
+      last_wake: seen?.wake ?? null
+    };
   }
   if (typeof agents?.wake !== "function" || typeof agents.snapshot !== "function") return {};
   ctx.effect(() => {
     const timer = setInterval(() => void poll(), WAKE_POLL_MS);
     return () => clearInterval(timer);
   });
-  return { agentWakes: { place, read } };
+  return { agentWakes: { place, read, status } };
 }
 
 // src/binding/events.js

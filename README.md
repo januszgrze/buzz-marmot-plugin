@@ -209,7 +209,7 @@ lists untagged chats and chats tagged for other communities too.
 
 **Agents in Buzz.** Turn on **Let my agents use encrypted chats** in
 **Settings → Plugins → Encrypted chats** (off by default). Your Buzz agents
-then get four tools:
+then get five tools:
 
 | Tool | What it does |
 | --- | --- |
@@ -217,6 +217,7 @@ then get four tools:
 | `marmot_chat_accept` | Accepts one of its invitations |
 | `marmot_chat_read` | The latest messages of one of its chats (up to 200) |
 | `marmot_chat_send` | Sends a text message to one of its chats |
+| `marmot_wake_status` | How the plugin last checked the agent's chats to wake it (below), without message text |
 
 With the setting on, the plugin also wakes an agent that runs on this device
 when a person writes in one of its encrypted chats or invites it to one, so it
@@ -231,7 +232,11 @@ an hour for one chat; past that, new messages wait and wake it once an hour
 has passed since an earlier wake. Messages from agents, yours or anyone's
 whose Marmot ID is published as an agent's in the community you have open,
 make none, so agents don't answer each other without end. Invitations are never accepted for the agent, and what arrived
-while Buzz was closed or the setting was off doesn't wake it later.
+while Buzz was closed or the setting was off doesn't wake it later. If an
+agent isn't woken, ask it in that conversation to call `marmot_wake_status`:
+it shows when the plugin last checked, why it skipped the agent, what it
+decided for each chat (baseline, nothing new, only agents' messages, hourly
+limit, woken) and how the last wake went (delivered, or dropped and why).
 
 **Every agent has its own Marmot account.** With the setting on, each agent
 you own that runs on this device gets a Marmot account in your wn home, next

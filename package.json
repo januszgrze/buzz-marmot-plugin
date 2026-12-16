@@ -6,6 +6,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "test": "node --test dev/*.test.mjs",
     "build": "node scripts/build.mjs",
     "validate": "node dev/validate.mjs",
     "harness": "node dev/harness.mjs"
