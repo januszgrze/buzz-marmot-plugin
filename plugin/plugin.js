@@ -875,7 +875,7 @@ function createAgentTools(env) {
 
 // src/agents/wakes.js
 var RECENT = 30;
-var HOURLY = 6;
+var HOURLY = 20;
 var HOUR_MS = 36e5;
 function createAgentWakes(env) {
   const { ctx, store, viewer, agentsAllowed, accountsOf, setAccounts, loadDirectory } = env;
@@ -947,10 +947,10 @@ function createAgentWakes(env) {
       if (!latest) continue;
       const from = Math.max(recent.findIndex((m) => m.id === state.newest.get(chat.id)), recent.findLastIndex((m) => m.own));
       const others = baseline ? [] : recent.slice(from + 1).filter((m) => !m.own && !siblings.has(m.from));
-      if (others.some((m) => !isAgent(m.from))) await loadDirectory();
-      let news = others.some((m) => !isAgent(m.from));
       const woken = (state.woken.get(chat.id) ?? []).filter((at) => Date.now() - at < HOUR_MS);
-      if (woken.length >= HOURLY) news = false;
+      if (others.length && woken.length >= HOURLY) continue;
+      if (others.some((m) => !isAgent(m.from))) await loadDirectory();
+      const news = others.some((m) => !isAgent(m.from));
       if (news && !await wake(
         owner,
         agent,

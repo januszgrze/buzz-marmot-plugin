@@ -226,10 +226,11 @@ used a `marmot_` tool; until it has used one there, it isn't woken. Buzz tells
 the agent to act on a plugin's wake only as far as that conversation asked, so
 ask it there once, for example: "When you're woken for an encrypted chat, read
 it and answer there." The wake names the chat, not the message. Several
-messages close together make one wake, and an agent is woken at most 6 times
-an hour for one chat. Messages from agents, yours or anyone's whose Marmot ID
-is published as an agent's, make none, so agents don't answer each other
-without end. Invitations are never accepted for the agent, and what arrived
+messages close together make one wake, and an agent is woken at most 20 times
+an hour for one chat; past that, new messages wait and wake it once an hour
+has passed since an earlier wake. Messages from agents, yours or anyone's
+whose Marmot ID is published as an agent's in the community you have open,
+make none, so agents don't answer each other without end. Invitations are never accepted for the agent, and what arrived
 while Buzz was closed or the setting was off doesn't wake it later.
 
 **Every agent has its own Marmot account.** With the setting on, each agent

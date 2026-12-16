@@ -7,7 +7,7 @@ import { HEX_KEY, WAKE_POLL_MS } from "../shared/constants.js";
 // How far back a check looks for a message it has not woken the agent for.
 const RECENT = 30;
 // Agents answering each other is held to this many wakes per chat an hour.
-const HOURLY = 6;
+const HOURLY = 20;
 const HOUR_MS = 3_600_000;
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
@@ -102,12 +102,12 @@ export function createAgentWakes(env) {
       // was woken, also when one of the owner's agents has answered since.
       const from = Math.max(recent.findIndex((m) => m.id === state.newest.get(chat.id)), recent.findLastIndex((m) => m.own));
       const others = baseline ? [] : recent.slice(from + 1).filter((m) => !m.own && !siblings.has(m.from));
+      const woken = (state.woken.get(chat.id) ?? []).filter((at) => Date.now() - at < HOUR_MS);
+      // Over the limit, the chat stays news until a wake is free again.
+      if (others.length && woken.length >= HOURLY) continue;
       // Who is an agent is read again before a wake: a list may be new.
       if (others.some((m) => !isAgent(m.from))) await loadDirectory();
-      let news = others.some((m) => !isAgent(m.from));
-      const woken = (state.woken.get(chat.id) ?? []).filter((at) => Date.now() - at < HOUR_MS);
-      // Over the limit, the messages are left for the agent's next read.
-      if (woken.length >= HOURLY) news = false;
+      const news = others.some((m) => !isAgent(m.from));
       if (
         news &&
         !(await wake(
