@@ -37,7 +37,7 @@ export function createAgentTools(env) {
 
   /** The calling agent's own account and its chat actions, or a tool error
    * saying why there is none. */
-  async function ready(client) {
+  async function ready(client, context) {
     if (!agentsAllowed(viewer()))
       throw new Error(
         "Encrypted chats are closed to agents. Your owner can allow it in Settings → Plugins → Encrypted chats.",
@@ -51,6 +51,7 @@ export function createAgentTools(env) {
     const account = await ensureAgentAccount(client.pubkey);
     if (account.error) throw new Error(`Could not set up your Marmot account: ${account.error}`);
     void bind(client, account);
+    env.agentWakes?.place(client.pubkey, context);
     return { account, as: env.session.agent(account.id) };
   }
 
@@ -83,8 +84,8 @@ export function createAgentTools(env) {
     description:
       "List the end-to-end encrypted (Marmot) chats you are in, and your pending invitations, with your own Marmot ID. You have your own Marmot account, separate from your owner's: you see only chats someone invited you to. These are separate from Buzz channels and DMs; use the marmot_ tools for them, never send or read.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    async call(client) {
-      const { account, as } = await ready(client);
+    async call(client, context) {
+      const { account, as } = await ready(client, context);
       const listed = await as.chats();
       if (listed.error) throw new Error(listed.error);
       const state = store.get();
@@ -109,8 +110,8 @@ export function createAgentTools(env) {
     description:
       "Accept one of your pending invitations from marmot_chats_list, joining that encrypted chat. Accept only invitations your owner expects.",
     inputSchema: { type: "object", properties: { chat_id: chatIdSchema }, required: ["chat_id"], additionalProperties: false },
-    async call(client, _context, args) {
-      const { as } = await ready(client);
+    async call(client, context, args) {
+      const { as } = await ready(client, context);
       const id = args.chat_id;
       const listed = await as.chats();
       if (listed.error) throw new Error(listed.error);
@@ -135,12 +136,13 @@ export function createAgentTools(env) {
       required: ["chat_id"],
       additionalProperties: false,
     },
-    async call(client, _context, args) {
-      const { as } = await ready(client);
+    async call(client, context, args) {
+      const { as } = await ready(client, context);
       const id = await chatId(as, args);
       const limit = Math.min(MAX_READ, Math.max(1, Math.trunc(Number(args.limit ?? 30)) || 30));
       const read = await as.read(id, limit);
       if (read.error) throw new Error(read.error);
+      env.agentWakes?.read(client.pubkey, id, read.messages.at(-1)?.id);
       const state = store.get();
       return reply({
         chat_id: id,
@@ -167,8 +169,8 @@ export function createAgentTools(env) {
       required: ["chat_id", "text"],
       additionalProperties: false,
     },
-    async call(client, _context, args) {
-      const { as } = await ready(client);
+    async call(client, context, args) {
+      const { as } = await ready(client, context);
       const id = await chatId(as, args);
       const text = typeof args.text === "string" ? args.text.trim() : "";
       if (!text) throw new Error("text is empty");

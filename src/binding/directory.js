@@ -152,7 +152,10 @@ export function createBinding(env) {
         else directory[found.account] = buzz;
         claimed.add(found.account);
       }
-      store.set({ directory });
+      // Every account a list calls an agent's, also where Buzz can't confirm the
+      // owner: it only decides whose messages wake no agent (src/agents/wakes.js).
+      const agentAccounts = [...newestAgentLists(events).values()].flatMap((list) => [...list.agents.values()].map((found) => found.account));
+      store.set({ directory, agentAccounts });
     } catch {}
   }
 

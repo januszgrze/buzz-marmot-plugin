@@ -2,10 +2,10 @@
 // its own Marmot account: it accepts its own invites, and reads and sends as itself.
 import { AGENTS_D, AGENT_BUZZ, AWAY_AGENT_BUZZ, BINDING_D, PEER_BUZZ, TAG_A, VIEWER, log } from "./config.mjs";
 import { events, publish } from "./relay.mjs";
-import { agentTools, kit, rowIds } from "./buzz.mjs";
+import { agentTools, kit, rowIds, wakes } from "./buzz.mjs";
 import { h } from "./dom.mjs";
 import { click, waitFor } from "./assert.mjs";
-import { peer, pluginHome, reusedHome } from "./wn.mjs";
+import { ensurePeer, peer, pluginHome, reusedHome } from "./wn.mjs";
 
 const agentLists = () => events.filter((e) => e.pubkey === VIEWER && e.kind === 30315 && e.tags.some((t) => t[0] === "d" && t[1] === AGENTS_D));
 const listedNow = () => JSON.parse(agentLists().at(-1)?.content ?? "{}").agents ?? {};
@@ -24,7 +24,11 @@ const client = {
   signal: new AbortController().signal,
   publish: async (event) => (published.push(event), publish(AGENT_BUZZ, event)),
 };
-const call = async (name, args = {}, as = client) => JSON.parse(await agentTools.get(name).call(as, {}, args));
+/** The Buzz thread the agent calls its tools from, and so is woken in. */
+const WHERE = { channel: "agent-channel", root: "c7".repeat(32) };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const wokenFor = (what, chat) => wakes.filter((w) => w.key === AGENT_BUZZ && w.channel === WHERE.channel && w.root === WHERE.root && w.text.startsWith(what) && w.text.includes(chat));
+const call = async (name, args = {}, as = client) => JSON.parse(await agentTools.get(name).call(as, WHERE, args));
 /** `waitFor` for a check that has to call a tool. */
 async function until(what, check, timeoutMs) {
   const start = Date.now();
@@ -106,8 +110,12 @@ export async function checkAgentTools(peerGroup, bound) {
   if (!/no encrypted chat/.test(notIn)) throw new Error(`owner's chat: ${notIn}`);
 
   // The peer invites the agent; the agent accepts, reads and answers as itself.
+  // What is there when the plugin first looks is not news; let it look.
+  await sleep(15_000);
   const group = peer("groups", "create", `--description=${TAG_A}`, "agent chat", listedAgent.npub).group_id;
   const invited = await until("the agent's invitation", async () => (await call("marmot_chats_list")).invitations.find((i) => i.chat_id === group), 240_000);
+  await waitFor("a wake for the invitation", () => wokenFor("You were invited", group).length === 1, 30_000);
+  if (!(await call("marmot_chats_list")).invitations.some((i) => i.chat_id === group)) throw new Error("the invitation was accepted for the agent");
   await refused("reading an unaccepted chat", () => call("marmot_chat_read", { chat_id: group }));
   await call("marmot_chat_accept", { chat_id: invited.chat_id });
   peer("messages", "send", "--group", group, "hello agent");
@@ -125,15 +133,46 @@ export async function checkAgentTools(peerGroup, bound) {
   if (mine.messages[0]?.from !== "you") throw new Error(`read own: ${JSON.stringify(mine.messages)}`);
   if (rowIds().includes(group)) throw new Error("the agent's chat is listed among the owner's");
 
+  // A message from someone else wakes the agent where it last used its tools,
+  // without the message's text; a burst wakes it less than once per message,
+  // and what the agent read or sent itself doesn't.
+  await sleep(25_000);
+  // "hello agent" woke it only if the watcher saw it before the agent read it.
+  const before = wokenFor("New message", group).length;
+  if (before > 1) throw new Error(`woken for what the agent read or sent: ${JSON.stringify(wakes)}`);
+  for (const text of ["wake one", "wake two", "wake three"]) peer("messages", "send", "--group", group, text);
+  await waitFor("a wake for the peer's messages", () => wokenFor("New message", group).length > before, 60_000);
+  await sleep(25_000);
+  const burst = wokenFor("New message", group);
+  if (burst.length > before + 2 || burst.some((w) => /wake (one|two|three)|hello agent/.test(w.text))) throw new Error(`burst wakes: ${JSON.stringify(burst)}`);
+  if (wakes.some((w) => w.key !== AGENT_BUZZ)) throw new Error(`another agent was woken: ${JSON.stringify(wakes)}`);
+  if (wokenFor("You were invited", group).length !== 1) throw new Error("the invitation woke the agent again");
+
   // Off again: the tools close and the agent leaves the published list; its
   // account stays, and is listed again when the setting comes back on.
   await setAllowed(false);
   await waitFor("the agent to leave the published list", () => !listedNow()[AGENT_BUZZ], 30_000);
   await refused("a call with the setting off again", () => call("marmot_chats_list"));
   if (accountsFor(AGENT_BUZZ).length !== 1) throw new Error("turning the setting off removed the agent's account");
+  // What arrives with the setting off wakes nobody, also not once it is on again.
+  await sleep(12_000);
+  peer("messages", "send", "--group", group, "while off");
+  await sleep(25_000);
   await setAllowed(true);
   await waitFor("the agent back on the published list", () => listedNow()[AGENT_BUZZ]?.account === listedAgent.account, 30_000);
   if ((await call("marmot_chats_list")).your_marmot_id !== listedAgent.npub) throw new Error("the agent changed accounts");
+  await sleep(25_000);
+  if (wokenFor("New message", group).length !== burst.length) throw new Error("woken for a message from while the setting was off");
+  peer("messages", "send", "--group", group, "on again");
+  await waitFor("a wake once the setting is on again", () => wokenFor("New message", group).length === burst.length + 1, 60_000);
+  // Someone lists the peer's account as their agent's: agents don't wake each other.
+  const total = wokenFor("New message", group).length;
+  const them = ensurePeer();
+  publish("d1".repeat(32), { kind: 30315, content: JSON.stringify({ v: 1, agents: { ["d2".repeat(32)]: { account: them.id, npub: them.npub } } }), tags: [["d", AGENTS_D]] });
+  peer("messages", "send", "--group", group, "from an agent");
+  await sleep(30_000);
+  if (wokenFor("New message", group).length !== total) throw new Error("woken for a message from another owner's agent");
   log(`agent accounts: none with the setting off, one per agent here (${reusedHome ? "found again in a reused home" : "new"}), none for an agent elsewhere`);
+  log("agent wakes: for an invitation (not accepted) and for others' messages, in the agent's last Buzz conversation; none for its own, another owner's agent's, or with the setting off");
   log("agent tools: closed by default; the agent has its own account, accepts, reads and sends as itself");
 }
