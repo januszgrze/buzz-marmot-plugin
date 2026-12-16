@@ -152,6 +152,9 @@ export function createBinding(env) {
         else directory[found.account] = buzz;
         claimed.add(found.account);
       }
+      // This identity's own agents' accounts are in its home, whatever a relay lists.
+      for (const [agent, found] of Object.entries(accountsOf(viewer()).agents ?? {}))
+        directory[found.id] = agent;
       // Every account a list calls an agent's, also where Buzz can't confirm the
       // owner: it only decides whose messages wake no agent (src/agents/wakes.js).
       const agentAccounts = [...newestAgentLists(events).values()].flatMap((list) => [...list.agents.values()].map((found) => found.account));
