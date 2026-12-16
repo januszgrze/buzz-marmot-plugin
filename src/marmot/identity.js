@@ -35,6 +35,11 @@ export function createIdentity(env) {
         if (from && !store.get().directory[from]) void loadDirectory();
       },
       read: (groupId) => setUnreadMark(groupId, false),
+      // What each hidden chat had when hidden: group id -> { lastId, unread }.
+      hidden: {
+        get: () => accountsOf(me).hidden ?? {},
+        set: (since) => setAccounts(me, { hidden: since }),
+      },
     });
   }
 

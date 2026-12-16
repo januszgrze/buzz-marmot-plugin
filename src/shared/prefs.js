@@ -15,7 +15,8 @@ export function createPrefs(env) {
         // The Buzz identities (hex pubkeys) on this device that let their agents in.
         agentsOwners: Array.isArray(saved.agentsOwners) ? saved.agentsOwners.filter((key) => typeof key === "string") : [],
         // Per Buzz identity: which Marmot account in its wn home is its own,
-        // and the account of each of its agents (agent Buzz pubkey -> { id, npub }).
+        // the account of each of its agents (agent Buzz pubkey -> { id, npub }),
+        // and what each of its hidden chats had when hidden.
         accounts: saved.accounts && typeof saved.accounts === "object" ? saved.accounts : {},
         // Chats closed here: group id -> the activity time they were closed at.
         closed: saved.closed && typeof saved.closed === "object" ? saved.closed : {},

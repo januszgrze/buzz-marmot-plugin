@@ -92,12 +92,22 @@ function chatRow(chat) {
     community: chatCommunity(chat.profile?.description),
     unread: chat.unread_count || 0,
     last: chat.last_message?.plaintext ?? "",
+    lastId: chat.last_message?.message_id_hex ?? null,
+    lastFrom: chat.last_message?.sender ?? null,
     at: chat.activity_sort_at || 0,
     pending: !!chat.pending_confirmation
   };
 }
 var isHiddenChat = (chat) => chat.archived === true && (chat.self_membership ?? "member") === "member" && !chat.pending_confirmation && !chat.leave_requested_at_ms && !chat.disbanded && !chat.unrecoverable;
-var hiddenRow = (chat) => ({ ...chatRow(chat), unread: 0, hidden: true });
+var hiddenRow = (row) => ({ ...row, unread: 0, hidden: true });
+var hiddenSince = (row) => ({ lastId: row.lastId, unread: row.unread });
+var resurfaces = (row, since, me) => !!since && (row.unread > since.unread || row.lastId !== since.lastId && !!row.lastFrom && row.lastFrom !== me);
+function reconcileHidden(archived, seen, me) {
+  const rows = archived.filter(isHiddenChat).map(chatRow);
+  const since = Object.fromEntries(rows.map((row) => [row.id, seen[row.id] ?? hiddenSince(row)]));
+  const back = rows.filter((row) => resurfaces(row, seen[row.id], me)).map((row) => row.id);
+  return { rows: rows.map(hiddenRow), since, back };
+}
 var shownUnread = (chat, marks) => chat.unread || (marks.includes(chat.id) ? 1 : 0);
 var isClosed = (chat, closed) => typeof closed[chat.id] === "number" && chat.at <= closed[chat.id];
 function messageRow(message) {
@@ -272,7 +282,8 @@ var INITIAL = Object.freeze({
   relayListsComplete: true,
   chats: [],
   invites: [],
-  // Chats hidden with Hide conversation (wn-archived), until opened again.
+  // Chats hidden with Hide conversation (wn-archived), until opened again or
+  // someone else writes in them.
   hidden: [],
   selected: null,
   messages: {},
@@ -441,7 +452,13 @@ function createSession(host, home, store, hooks) {
         store.get().held
       );
     if (invites.ok) patch.invites = invites.result.invites.map(chatRow);
-    if (archived.ok) patch.hidden = archived.result.chats.filter(isHiddenChat).map(hiddenRow);
+    if (archived.ok) {
+      const seen = hooks.hidden?.get() ?? {};
+      const { rows, since, back } = reconcileHidden(archived.result.chats, seen, account().id);
+      if (JSON.stringify(since) !== JSON.stringify(seen)) hooks.hidden?.set(since);
+      patch.hidden = rows;
+      for (const id of back) void unhide(id);
+    }
     const error = !chats.ok && chats.error || !invites.ok && invites.error;
     patch.notice = error ? errorText(error) : null;
     set(patch);
@@ -653,7 +670,11 @@ function createSession(host, home, store, hooks) {
   const leaveOrArchive = (args, groupId) => manage(args, () => {
     if (store.get().selected === groupId) set({ selected: null });
   });
-  const archive = (groupId) => leaveOrArchive(["chats", "archive", groupId], groupId);
+  const archive = (groupId) => {
+    const row = store.get().chats.find((chat) => chat.id === groupId);
+    if (row && hooks.hidden) hooks.hidden.set({ ...hooks.hidden.get(), [groupId]: hiddenSince(row) });
+    return leaveOrArchive(["chats", "archive", groupId], groupId);
+  };
   const unhiding = /* @__PURE__ */ new Map();
   const unhide = (groupId) => {
     if (!unhiding.has(groupId))
@@ -2103,7 +2124,12 @@ function createIdentity(env) {
       author(from) {
         if (from && !store.get().directory[from]) void loadDirectory();
       },
-      read: (groupId) => setUnreadMark(groupId, false)
+      read: (groupId) => setUnreadMark(groupId, false),
+      // What each hidden chat had when hidden: group id -> { lastId, unread }.
+      hidden: {
+        get: () => accountsOf(me).hidden ?? {},
+        set: (since) => setAccounts(me, { hidden: since })
+      }
     });
   }
   function restartIdentity() {
@@ -2370,7 +2396,8 @@ function createPrefs(env) {
         // The Buzz identities (hex pubkeys) on this device that let their agents in.
         agentsOwners: Array.isArray(saved.agentsOwners) ? saved.agentsOwners.filter((key) => typeof key === "string") : [],
         // Per Buzz identity: which Marmot account in its wn home is its own,
-        // and the account of each of its agents (agent Buzz pubkey -> { id, npub }).
+        // the account of each of its agents (agent Buzz pubkey -> { id, npub }),
+        // and what each of its hidden chats had when hidden.
         accounts: saved.accounts && typeof saved.accounts === "object" ? saved.accounts : {},
         // Chats closed here: group id -> the activity time they were closed at.
         closed: saved.closed && typeof saved.closed === "object" ? saved.closed : {},
@@ -3964,7 +3991,7 @@ function createChatActions(env) {
         icon: "eyeOff",
         onSelect: confirm({
           title: `Hide ${title}?`,
-          description: "It leaves your sidebar on this device, and new messages don't bring it back or notify you. Messages and membership are kept. Open it from Hidden conversations in the Encrypted messages menu to show it again.",
+          description: "It leaves your sidebar on this device until someone else sends a message in it. Messages and membership are kept. Open it from Hidden conversations in the Encrypted messages menu to show it sooner.",
           action: "Hide",
           variant: "prominent",
           run: away((it) => it.archive(chat.id))

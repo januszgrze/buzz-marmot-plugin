@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { kitItems, menuEntries, tidy } from "../src/conversation/menu-items.js";
-import { hiddenRow, isClosed, isHiddenChat, shownUnread } from "../src/marmot/rows.js";
+import { chatRow, hiddenRow, isClosed, isHiddenChat, reconcileHidden, resurfaces, shownUnread } from "../src/marmot/rows.js";
 import { chatLink } from "../src/shared/hooks.js";
 import { createPrefs } from "../src/shared/prefs.js";
 import { createStore } from "../src/shared/store.js";
@@ -140,6 +140,8 @@ test("marking a chat unread raises no new-message alert", () => {
   assert.equal(submitted.length, 1);
 });
 
+const ME = "a1".repeat(32);
+const PEER = "b1".repeat(32);
 const archivedRow = (patch = {}) => ({
   group_id: GROUP,
   profile: { name: "Planning" },
@@ -151,6 +153,7 @@ const archivedRow = (patch = {}) => ({
   unrecoverable: false,
   unread_count: 3,
   activity_sort_at: 9,
+  last_message: { message_id_hex: "m1", sender: PEER, kind: 9 },
   ...patch,
 });
 
@@ -165,7 +168,7 @@ test("only chats this account hid and still belongs to count as hidden", () => {
 });
 
 test("a hidden chat's row counts no unread", () => {
-  const row = hiddenRow(archivedRow());
+  const row = hiddenRow(chatRow(archivedRow()));
   assert.equal(row.name, "Planning");
   assert.equal(row.unread, 0);
   assert.equal(row.hidden, true);
@@ -188,7 +191,7 @@ test("Hidden conversations lists hidden chats by name and opens the one picked",
   assert.deepEqual(opened, ["b"]);
 });
 
-test("search lists hidden chats, and their messages never notify", () => {
+test("search lists hidden chats, which stay quiet and uncounted while hidden", () => {
   const store = createStore({ phase: "ready", chats: [], invites: [], hidden: [], members: {}, directory: {} });
   const prefs = createStore({ untagged: true, unreadMarks: [GROUP] });
   const env = {
@@ -217,11 +220,67 @@ test("search lists hidden chats, and their messages never notify", () => {
     pageTarget: (params) => params,
   });
   store.set({ chats: [{ id: "c".repeat(32), name: "Open", unread: 0, at: 1 }] });
-  store.set({ hidden: [hiddenRow(archivedRow())] });
+  store.set({ hidden: [hiddenRow(chatRow(archivedRow()))] });
   const [hidden] = env.entries().filter((item) => item.hidden);
   assert.equal(hidden.id, GROUP);
   assert.equal(hidden.unread, 0);
   assert.equal(env.unreadCount(), 0);
-  store.set({ hidden: [hiddenRow(archivedRow({ unread_count: 7, activity_sort_at: 10 }))] });
+  store.set({ hidden: [hiddenRow(chatRow(archivedRow({ unread_count: 7, activity_sort_at: 10 })))] });
   assert.equal(submitted.length, 0);
+});
+
+test("a message from someone else since hiding brings a chat back; older ones and my own don't", () => {
+  const since = { lastId: "m1", unread: 3 };
+  const row = (patch) => chatRow(archivedRow(patch));
+  assert.equal(resurfaces(row(), undefined, ME), false);
+  assert.equal(resurfaces(row(), since, ME), false);
+  assert.equal(resurfaces(row({ last_message: { message_id_hex: "m2", sender: PEER, kind: 9 } }), since, ME), true);
+  assert.equal(resurfaces(row({ last_message: { message_id_hex: "m2", sender: ME, kind: 9 } }), since, ME), false);
+  // Someone else wrote, then I replied from another device.
+  assert.equal(resurfaces(row({ unread_count: 4, last_message: { message_id_hex: "m3", sender: ME, kind: 9 } }), since, ME), true);
+});
+
+test("reconcileHidden keeps what each chat had when hidden and names the ones to bring back", () => {
+  const first = reconcileHidden([archivedRow()], {}, ME);
+  assert.deepEqual(first.since, { [GROUP]: { lastId: "m1", unread: 3 } });
+  assert.deepEqual(first.back, []);
+  assert.equal(first.rows[0].hidden, true);
+  assert.equal(first.rows[0].unread, 0);
+  const newer = archivedRow({ unread_count: 4, last_message: { message_id_hex: "m2", sender: PEER, kind: 9 } });
+  const later = reconcileHidden([newer], first.since, ME);
+  assert.deepEqual(later.back, [GROUP]);
+  assert.deepEqual(later.since, first.since);
+  // Gone from wn's archive (unhidden): its baseline goes too.
+  assert.deepEqual(reconcileHidden([], first.since, ME).since, {});
+});
+
+test("chats I left or declined never come back, whatever arrives", () => {
+  const since = { [GROUP]: { lastId: "m1", unread: 3 } };
+  const newer = { unread_count: 9, last_message: { message_id_hex: "m9", sender: PEER, kind: 9 } };
+  for (const gone of [{ self_membership: "left" }, { leave_requested_at_ms: 1 }, { pending_confirmation: true }]) {
+    const { rows, back } = reconcileHidden([archivedRow({ ...newer, ...gone })], since, ME);
+    assert.deepEqual(rows, []);
+    assert.deepEqual(back, []);
+  }
+});
+
+test("a chat that comes back with new messages notifies as usual", () => {
+  const submitted = [];
+  const store = createStore({ phase: "ready", chats: [], invites: [], hidden: [hiddenRow(chatRow(archivedRow()))] });
+  createAlerts({
+    ctx: {
+      reflect: { get: () => ({ register: () => ({ submit: async (alert) => submitted.push(alert) }) }) },
+      effect: (start) => start(),
+    },
+    store,
+    isMuted: () => false,
+    pageTarget: (params) => params,
+    allEntries: (state) => [
+      ...state.chats.map((chat) => ({ id: chat.id, chat, title: "Chat", unread: chat.unread })),
+      ...state.hidden.map((chat) => ({ id: chat.id, chat, title: "Chat", hidden: true, unread: 0 })),
+    ],
+  });
+  store.set({ hidden: [hiddenRow(chatRow(archivedRow()))] });
+  store.set({ hidden: [], chats: [chatRow(archivedRow({ archived: false, unread_count: 4 }))] });
+  assert.equal(submitted.length, 1);
 });

@@ -19,6 +19,8 @@ export function chatRow(chat) {
     community: chatCommunity(chat.profile?.description),
     unread: chat.unread_count || 0,
     last: chat.last_message?.plaintext ?? "",
+    lastId: chat.last_message?.message_id_hex ?? null,
+    lastFrom: chat.last_message?.sender ?? null,
     at: chat.activity_sort_at || 0,
     pending: !!chat.pending_confirmation,
   };
@@ -35,7 +37,26 @@ export const isHiddenChat = (chat) =>
   !chat.unrecoverable;
 
 /** A hidden chat's row: it counts no unread, so it never notifies. */
-export const hiddenRow = (chat) => ({ ...chatRow(chat), unread: 0, hidden: true });
+export const hiddenRow = (row) => ({ ...row, unread: 0, hidden: true });
+
+/** What a chat had when it was hidden, to tell newer messages by. */
+export const hiddenSince = (row) => ({ lastId: row.lastId, unread: row.unread });
+
+/** A message from someone else since `since` brings a hidden chat back, as a
+ * new message resurfaces a hidden Buzz DM; the account's own, sent from
+ * another device, does not. */
+export const resurfaces = (row, since, me) =>
+  !!since && (row.unread > since.unread || (row.lastId !== since.lastId && !!row.lastFrom && row.lastFrom !== me));
+
+/** From wn's archived chats: the hidden rows, what each had when hidden
+ * (kept, or taken now for one first seen hidden) and the ids a newer message
+ * brings back. Left and declined chats are never among them. */
+export function reconcileHidden(archived, seen, me) {
+  const rows = archived.filter(isHiddenChat).map(chatRow);
+  const since = Object.fromEntries(rows.map((row) => [row.id, seen[row.id] ?? hiddenSince(row)]));
+  const back = rows.filter((row) => resurfaces(row, seen[row.id], me)).map((row) => row.id);
+  return { rows: rows.map(hiddenRow), since, back };
+}
 
 /** wn's unread count, or 1 for a chat marked unread on this device: wn's read
  * marker only moves forward. */

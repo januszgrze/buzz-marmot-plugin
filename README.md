@@ -50,11 +50,14 @@ dev/strfry.conf        that relay's config
   on), **Mark as unread** / **Mark as read**, **Copy link** (a
   `buzz://plugin` link that opens the chat), **Rename…**, **Copy my Marmot
   ID**, **Close conversation** (out of the sidebar until its next message),
-  **Hide conversation…** (archived in wn: out of the sidebar, and new messages
-  neither bring it back nor notify) and **Leave chat…** (asks first). Hidden
-  chats are listed under **Hidden conversations** in the Encrypted messages
-  "…" menu, and in search marked Hidden; opening one, there or from a link,
-  shows it again, as opening a hidden Buzz conversation does. Mark as unread
+  **Hide conversation…** (archived in wn: out of the sidebar, quiet, and not
+  counted) and **Leave chat…** (asks first). As with a hidden Buzz
+  conversation, a new message from someone else brings a hidden chat back,
+  unread and notifying as usual (muted chats come back quietly); messages it
+  already had, and your own from another device, don't. Hidden chats are
+  listed under **Hidden conversations** in the Encrypted messages "…" menu,
+  and in search marked Hidden; opening one, there or from a link, shows it
+  again. Chats you left or declined never come back. Mark as unread
   and Close are remembered on this device only: wn's read marker only moves
   forward.
 - **Message actions**: hovering a message shows Buzz's message toolbar, whose
