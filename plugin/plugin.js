@@ -874,6 +874,7 @@ function createAgentTools(env) {
 }
 
 // src/agents/wakes.js
+var RECENT = 30;
 function createAgentWakes(env) {
   const { ctx, store, viewer, agentsAllowed, accountsOf, setAccounts } = env;
   const agents = ctx.reflect.get("agents");
@@ -929,9 +930,11 @@ function createAgentWakes(env) {
     }
     for (const chat of listed.chats) {
       if (state.at.get(chat.id) === chat.at) continue;
-      const latest = (await as.read(chat.id, 1)).messages?.[0];
+      const recent = (await as.read(chat.id, RECENT)).messages;
+      const latest = recent?.at(-1);
       if (!latest) continue;
-      const news = !baseline && latest.id !== state.newest.get(chat.id) && !latest.own && !siblings.has(latest.from);
+      const from = Math.max(recent.findIndex((m) => m.id === state.newest.get(chat.id)), recent.findLastIndex((m) => m.own));
+      const news = !baseline && recent.slice(from + 1).some((m) => !m.own && !siblings.has(m.from));
       if (news && !await wake(
         owner,
         agent,

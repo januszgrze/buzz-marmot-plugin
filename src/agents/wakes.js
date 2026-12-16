@@ -4,6 +4,9 @@
 // that never used them is not woken. The wake names the chat, never its text.
 import { HEX_KEY, WAKE_POLL_MS } from "../shared/constants.js";
 
+// How far back a check looks for a message it has not woken the agent for.
+const RECENT = 30;
+
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createAgentWakes(env) {
   const { ctx, store, viewer, agentsAllowed, accountsOf, setAccounts } = env;
@@ -75,9 +78,13 @@ export function createAgentWakes(env) {
     }
     for (const chat of listed.chats) {
       if (state.at.get(chat.id) === chat.at) continue;
-      const latest = (await as.read(chat.id, 1)).messages?.[0];
+      const recent = (await as.read(chat.id, RECENT)).messages;
+      const latest = recent?.at(-1);
       if (!latest) continue;
-      const news = !baseline && latest.id !== state.newest.get(chat.id) && !latest.own && !siblings.has(latest.from);
+      // News is anything from someone else since the agent last read, wrote or
+      // was woken, also when one of the owner's agents has answered since.
+      const from = Math.max(recent.findIndex((m) => m.id === state.newest.get(chat.id)), recent.findLastIndex((m) => m.own));
+      const news = !baseline && recent.slice(from + 1).some((m) => !m.own && !siblings.has(m.from));
       if (
         news &&
         !(await wake(
