@@ -24,10 +24,10 @@ const client = {
   signal: new AbortController().signal,
   publish: async (event) => (published.push(event), publish(AGENT_BUZZ, event)),
 };
-/** A personal chat, where the agent calls its tools and is woken at the top level. */
-const WHERE = { channel: "agent-channel", topLevel: true };
+/** The Buzz thread the agent calls its tools from, and so is woken in. */
+const WHERE = { channel: "agent-channel", root: "c7".repeat(32) };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const wokenFor = (what, chat) => wakes.filter((w) => w.key === AGENT_BUZZ && w.channel === WHERE.channel && w.topLevel === true && !w.root && w.text.startsWith(what) && w.text.includes(chat));
+const wokenFor = (what, chat) => wakes.filter((w) => w.key === AGENT_BUZZ && w.channel === WHERE.channel && w.root === WHERE.root && w.text.startsWith(what) && w.text.includes(chat));
 const call = async (name, args = {}, as = client) => JSON.parse(await agentTools.get(name).call(as, WHERE, args));
 /** `waitFor` for a check that has to call a tool. */
 async function until(what, check, timeoutMs) {
@@ -147,6 +147,14 @@ export async function checkAgentTools(peerGroup, bound) {
   if (burst.length > before + 2 || burst.some((w) => /wake (one|two|three)|hello agent/.test(w.text))) throw new Error(`burst wakes: ${JSON.stringify(burst)}`);
   if (wakes.some((w) => w.key !== AGENT_BUZZ)) throw new Error(`another agent was woken: ${JSON.stringify(wakes)}`);
   if (wokenFor("You were invited", group).length !== 1) throw new Error("the invitation woke the agent again");
+
+  // Also exercise a Solo destination without losing the threaded checks above.
+  await agentTools.get("marmot_chats_list").call(client, { channel: "agent-solo-channel", topLevel: true }, {});
+  peer("messages", "send", "--group", group, "wake in Solo");
+  await waitFor("a wake in the agent's Solo chat", () => wakes.some((w) =>
+    w.key === AGENT_BUZZ && w.channel === "agent-solo-channel" && !w.root && w.topLevel === true && w.text.includes(group)), 60_000);
+  // Restore the thread for the remaining lifecycle checks.
+  await call("marmot_chats_list");
 
   // Off again: the tools close and the agent leaves the published list; its
   // account stays, and is listed again when the setting comes back on.

@@ -8,7 +8,7 @@ const ROOT = "a3".repeat(32);
 
 // Exercise polling and destination registration with Buzz's address contract,
 // without a live daemon, relay, or model invocation.
-function fixture(t, { guarded = true, refused = false, destination } = {}) {
+function fixture(t, { guarded = true, refused = false, destination, soloKnown = true } = {}) {
   let tick;
   t.mock.method(globalThis, "setInterval", (fn) => (tick = fn, 1));
   const calls = [];
@@ -19,13 +19,13 @@ function fixture(t, { guarded = true, refused = false, destination } = {}) {
   const agents = {
     supportsGuardedWake: guarded,
     snapshot: () => ({ agents: [{ pubkey: AGENT, key: AGENT, owner: OWNER, place: "here" }] }),
-    async wake(key, target, options) {
+    wake(key, target, options) {
       assert.equal(key, AGENT);
-      assert.ok(target.root || target.topLevel === true, "Buzz requires a root or topLevel: true");
-      if (options && refused) return { status: "dropped", reason: "refused" };
+      assert.ok(target.root || soloKnown || target.topLevel === true, "wake needs a root, a known Solo chat, or topLevel: true");
+      if (options && refused) return Promise.resolve({ status: "dropped", reason: "refused" });
       if (failures) { failures--; throw new Error("temporarily unavailable"); }
       calls.push(target);
-      return { status: "delivered" };
+      return options ? Promise.resolve({ status: "delivered" }) : undefined;
     },
   };
   const env = {
@@ -80,6 +80,14 @@ test("previously saved channel-only destinations work without another tool call"
   f.message();
   await f.poll();
   assert.equal(f.calls[0]?.topLevel, true);
+});
+
+test("explicit top-level target works while Solo metadata is unavailable", async (t) => {
+  const f = fixture(t, { destination: { channel: "channel" }, soloKnown: false });
+  await f.poll();
+  f.message();
+  await f.poll();
+  assert.equal(f.calls.length, 1);
 });
 
 test("a refused guarded wake falls back to a valid top-level wake", async (t) => {

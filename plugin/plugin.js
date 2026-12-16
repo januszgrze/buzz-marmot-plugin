@@ -942,7 +942,7 @@ function createAgentWakes(env) {
         if (done?.reason !== "refused") return `dropped: ${done?.reason ?? done?.status ?? "no answer"}`;
       }
       if (!current()) return "dropped: stale";
-      await agents.wake(key, target);
+      agents.wake(key, target);
       return agents.supportsGuardedWake === true ? "refused, plain wake sent" : "plain wake sent";
     } catch (error) {
       return `error: ${error?.message ?? error}`;

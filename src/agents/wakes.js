@@ -80,8 +80,8 @@ export function createAgentWakes(env) {
     if (!at) return "no wake target: the agent has not used a marmot_ tool in a thread or Solo chat";
     const { key = agent.key, ...where } = at;
     // A saved destination without a root came from a top-level tool context.
-    // Buzz requires the flag explicitly; just a channel is not a wake target.
-    // Derive it here so destinations saved before this fix also keep working.
+    // Buzz already infers this for a known Solo chat. Sending it explicitly
+    // also works while the host's channel metadata is not ready.
     const target = { ...where, ...(!where.root && { topLevel: true }), text };
     const current = () => viewer() === owner && agentsAllowed(owner);
     try {
@@ -92,7 +92,7 @@ export function createAgentWakes(env) {
         if (done?.reason !== "refused") return `dropped: ${done?.reason ?? done?.status ?? "no answer"}`;
       }
       if (!current()) return "dropped: stale";
-      await agents.wake(key, target);
+      agents.wake(key, target);
       return agents.supportsGuardedWake === true ? "refused, plain wake sent" : "plain wake sent";
     } catch (error) {
       return `error: ${error?.message ?? error}`;
