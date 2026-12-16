@@ -88,7 +88,7 @@ export function createTimeline(env) {
   const noMedia = () => undefined;
 
   /** Messages.module.css `.feed`, `.edge`, the centered `ol` and `.timelineEnd`. */
-  function Timeline({ rows, profiles, relay, me, loading, empty }) {
+  function Timeline({ rows, profiles, relay, me, menus, loading, empty }) {
     const scroller = React.useRef(null);
     const pinned = React.useRef(true);
     const last = rows.at(-1)?.id;
@@ -145,9 +145,11 @@ export function createTimeline(env) {
               "li",
               { key: row.id },
               // No `session` or `scope`: the rows stay read-only, so no reaction,
-              // edit, report or read-state write can reach the Buzz relay.
+              // edit, report or read-state write can reach the Buzz relay. The
+              // plugin's own actions join Buzz's "…" menu as `overflowItems`.
               h(ui.Message, {
                 row,
+                overflowItems: menus?.get(row.id),
                 profile: profiles.get(row.authorId),
                 participantProfiles: profiles,
                 references: relay,

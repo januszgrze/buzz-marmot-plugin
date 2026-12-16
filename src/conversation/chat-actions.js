@@ -171,7 +171,7 @@ export function createChatActions(env) {
       !invited && {
         label: "Mark as read",
         disabled: !chat.unread,
-        onSelect: () => void session()?.markRead(chat.id),
+        onSelect: () => void session()?.markRead(chat.id, true),
       },
       !invited &&
         (muted

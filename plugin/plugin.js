@@ -201,6 +201,38 @@ function createRunner(host, cwd) {
   return { run, stream };
 }
 
+// src/marmot/unread.js
+function heldCount(messages, from) {
+  const index = messages.findIndex((message) => message.id === from);
+  if (index < 0) return 0;
+  return Math.max(1, messages.slice(index).filter((message) => !message.own).length);
+}
+var withHeld = (chats, held) => chats.map((chat) => held[chat.id] ? { ...chat, unread: chat.unread + held[chat.id].count } : chat);
+function unreadFrom(messages, mark, id) {
+  if (!mark) return false;
+  const from = messages.findIndex((message) => message.id === mark.from);
+  const at = messages.findIndex((message) => message.id === id);
+  return from >= 0 && at >= from;
+}
+function readHeld(key) {
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "{}");
+    return Object.fromEntries(
+      Object.entries(saved ?? {}).filter(
+        ([, mark]) => typeof mark?.from === "string" && Number.isInteger(mark.count) && mark.count > 0
+      )
+    );
+  } catch {
+    return {};
+  }
+}
+function saveHeld(key, held) {
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify(held));
+  } catch {
+  }
+}
+
 // src/shared/format.js
 function shortKey(key) {
   return key ? `${key.slice(0, 10)}…${key.slice(-6)}` : "";
@@ -220,6 +252,8 @@ var INITIAL = Object.freeze({
   invites: [],
   selected: null,
   messages: {},
+  // Chats marked unread on this device: group id -> { from, count }.
+  held: {},
   members: {},
   notice: null,
   binding: "pending",
@@ -249,6 +283,7 @@ function createSession(host, home, store, hooks) {
   const membersLoading = /* @__PURE__ */ new Set();
   const account = () => store.get().account;
   const as = (...args) => ["--account", account().id, ...args];
+  const heldKey = `marmot.chats:unread:${home}`;
   function fail(error, step) {
     if (stopped) return;
     set({ phase: "failed", error, step: step ?? store.get().step });
@@ -303,6 +338,7 @@ function createSession(host, home, store, hooks) {
       ...INITIAL,
       phase: "starting",
       home,
+      held: readHeld(heldKey),
       step: "Checking the Marmot daemon…"
     });
     const status = await wn.run(["daemon", "status"]);
@@ -375,7 +411,10 @@ function createSession(host, home, store, hooks) {
     if (stopped) return;
     const patch = {};
     if (chats.ok)
-      patch.chats = chats.result.chats.map(chatRow).sort((a, b) => b.at - a.at);
+      patch.chats = withHeld(
+        chats.result.chats.map(chatRow).sort((a, b) => b.at - a.at),
+        store.get().held
+      );
     if (invites.ok) patch.invites = invites.result.invites.map(chatRow);
     const error = !chats.ok && chats.error || !invites.ok && invites.error;
     patch.notice = error ? errorText(error) : null;
@@ -474,18 +513,35 @@ function createSession(host, home, store, hooks) {
     if (messageFeedGroup !== groupId || !messageFeed)
       void startMessageFeed(groupId);
     await Promise.all([loadMessages(groupId), loadMembers(groupId)]);
-    if (viewing(groupId)) await markRead(groupId);
+    if (viewing(groupId)) await markRead(groupId, true);
     scheduleRefresh();
   }
   function viewing(groupId) {
     return store.get().selected === groupId && globalThis.document?.visibilityState !== "hidden";
   }
-  async function markRead(groupId) {
+  async function markRead(groupId, force) {
     if (!account() || stopped) return;
+    if (store.get().held[groupId]) {
+      if (!force) return;
+      hold(groupId, null);
+    }
     set((s) => ({
       chats: s.chats.map((chat) => chat.id === groupId && chat.unread ? { ...chat, unread: 0 } : chat)
     }));
     await wn.run(as("chats", "mark-read", groupId));
+  }
+  function hold(groupId, mark) {
+    const { [groupId]: _, ...held } = store.get().held;
+    if (mark) held[groupId] = mark;
+    saveHeld(heldKey, held);
+    set({ held });
+  }
+  function markUnread(groupId, from) {
+    const count = heldCount(store.get().messages[groupId] ?? [], from);
+    if (!count || stopped) return;
+    hold(groupId, { from, count });
+    set((s) => ({ chats: s.chats.map((chat) => chat.id === groupId ? { ...chat, unread: count } : chat) }));
+    scheduleRefresh();
   }
   function closeChat() {
     set({ selected: null });
@@ -636,6 +692,7 @@ function createSession(host, home, store, hooks) {
     openChat,
     closeChat,
     markRead,
+    markUnread,
     viewing,
     send,
     createAgentAccount,
@@ -1489,7 +1546,7 @@ function createCommunity(env) {
 
 // src/conversation/conversation.js
 function createConversation(env) {
-  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents } = env;
+  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents, MessageMenu, ForwardDialog } = env;
   function Conversation({ state, chat, relay }) {
     const messages = state.messages[chat.id];
     const me = viewer();
@@ -1521,6 +1578,22 @@ function createConversation(env) {
     }));
     people.sort((a, b) => Number(!!b.src) - Number(!!a.src));
     const invited = chat.pending || state.invites.some((invite) => invite.id === chat.id);
+    const held = state.held[chat.id];
+    const [forwarding, setForwarding] = React.useState(null);
+    const menus = React.useMemo(
+      () => invited ? null : new Map(
+        (messages ?? []).map((message) => [
+          message.id,
+          h(MessageMenu, {
+            groupId: chat.id,
+            message,
+            unread: unreadFrom(messages, held, message.id),
+            forward: setForwarding
+          })
+        ])
+      ),
+      [messages, held, chat.id, invited]
+    );
     const lastOwn = [...messages ?? []].reverse().find((m) => m.own)?.id;
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
@@ -1544,6 +1617,7 @@ function createConversation(env) {
           profiles,
           relay,
           me,
+          menus,
           loading: messages === void 0,
           empty: h(EmptyState, {
             title: "No messages yet.",
@@ -1567,7 +1641,15 @@ function createConversation(env) {
             submit: (draft) => void send(draft)
           }
         })
-      )
+      ),
+      forwarding && h(ForwardDialog, {
+        state,
+        from: chat.id,
+        message: forwarding,
+        author: personName(profiles, forwarding.own ? me : buzzOf(state, forwarding.from)),
+        relay,
+        onClose: () => setForwarding(null)
+      })
     );
     const Workspace = ctx.panels?.ui?.Workspace;
     return h(
@@ -2909,7 +2991,7 @@ function createTimeline(env) {
   const stacks = (previous, current) => !!previous && !!current && previous.authorId === current.authorId && current.createdAt >= previous.createdAt && current.createdAt - previous.createdAt <= STACK_SECONDS && sameDay(previous.createdAt, current.createdAt);
   const noLink = () => false;
   const noMedia = () => void 0;
-  function Timeline({ rows, profiles, relay, me, loading, empty }) {
+  function Timeline({ rows, profiles, relay, me, menus, loading, empty }) {
     const scroller = React.useRef(null);
     const pinned = React.useRef(true);
     const last = rows.at(-1)?.id;
@@ -2963,9 +3045,11 @@ function createTimeline(env) {
             "li",
             { key: row.id },
             // No `session` or `scope`: the rows stay read-only, so no reaction,
-            // edit, report or read-state write can reach the Buzz relay.
+            // edit, report or read-state write can reach the Buzz relay. The
+            // plugin's own actions join Buzz's "…" menu as `overflowItems`.
             h(ui.Message, {
               row,
+              overflowItems: menus?.get(row.id),
               profile: profiles.get(row.authorId),
               participantProfiles: profiles,
               references: relay,
@@ -3539,7 +3623,7 @@ function createChatActions(env) {
       !invited && {
         label: "Mark as read",
         disabled: !chat.unread,
-        onSelect: () => void session()?.markRead(chat.id)
+        onSelect: () => void session()?.markRead(chat.id, true)
       },
       !invited && (muted ? {
         label: "Unmute notifications",
@@ -3600,6 +3684,183 @@ function createChatActions(env) {
     );
   }
   return { MembersButton, ChatMenu, Confirm, UsersIcon };
+}
+
+// src/conversation/message-actions.js
+var forwardText = (author, text) => `Forwarded from ${author}:
+
+${text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")}`;
+function createMessageActions(env) {
+  const { ctx, React, h, kit, Svg, Avatar, Button, toast, subtle, danger, prefs, activeCommunity, inView, useProfiles, buzzOf, chatTitle, avatarSrc } = env;
+  const MailIcon = () => h(Svg, { size: 16 }, h("path", { d: "M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10zM3 7l9 6l9 -6" }));
+  const MailOpenedIcon = () => h(Svg, { size: 16 }, h("path", { d: "M3 9l9 6l9 -6l-9 -6l-9 6M21 9v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10M3 19l6 -6M15 13l6 6" }));
+  const ForwardIcon = () => h(Svg, { size: 16 }, h("path", { d: "M15 14l4 -4l-4 -4M19 10h-11a4 4 0 1 0 0 8h1" }));
+  const ITEM = '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"])';
+  const whenClosed = (menu, run, frames = 30) => !menu?.isConnected || !frames ? run() : requestAnimationFrame(() => whenClosed(menu, run, frames - 1));
+  function MenuRows({ children }) {
+    const ref = React.useRef(null);
+    React.useEffect(() => {
+      const menu = ref.current?.closest('[role="menu"]');
+      if (!menu) return void 0;
+      const keys = (event) => {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        const items = [...menu.querySelectorAll(ITEM)];
+        const at = items.indexOf(document.activeElement);
+        const next = items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
+        if (at < 0 || !next || !(ref.current.contains(items[at]) || ref.current.contains(next))) return;
+        event.preventDefault();
+        event.stopPropagation();
+        next.focus({ preventScroll: true });
+      };
+      menu.addEventListener("keydown", keys, true);
+      return () => menu.removeEventListener("keydown", keys, true);
+    }, []);
+    return h("div", { ref, role: "none", style: { display: "contents" } }, children);
+  }
+  function MenuRow({ icon, label, onSelect }) {
+    const [lit, setLit] = React.useState(false);
+    const run = (event) => {
+      const menu = event.currentTarget.closest('[role="menu"]');
+      event.currentTarget.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      whenClosed(menu, onSelect);
+    };
+    return h(
+      "div",
+      {
+        role: "menuitem",
+        tabIndex: -1,
+        className: "buzz-menu-item",
+        "data-highlighted": lit ? "" : void 0,
+        onPointerEnter: (event) => event.currentTarget.focus({ preventScroll: true }),
+        // Focus stays in the menu, which closes when focus leaves it.
+        onPointerLeave: (event) => event.currentTarget.closest('[role="menu"]')?.focus({ preventScroll: true }),
+        onFocus: () => setLit(true),
+        onBlur: () => setLit(false),
+        onClick: run,
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          run(event);
+        }
+      },
+      h("span", { className: "buzz-menu-icon", "aria-hidden": true }, h(icon)),
+      label
+    );
+  }
+  function MessageMenu({ groupId, message, unread, forward }) {
+    const session = () => env.session;
+    return h(
+      MenuRows,
+      null,
+      unread ? h(MenuRow, { icon: MailOpenedIcon, label: "Mark as read", onSelect: () => void session()?.markRead(groupId, true) }) : h(MenuRow, { icon: MailIcon, label: "Mark as unread", onSelect: () => session()?.markUnread(groupId, message.id) }),
+      kit()?.Dialog && message.text && h(MenuRow, { icon: ForwardIcon, label: "Forward message", onSelect: () => forward(message) })
+    );
+  }
+  const option = {
+    display: "flex",
+    alignItems: "center",
+    gap: "var(--space-2)",
+    width: "100%",
+    minHeight: "var(--size-row, 2.25rem)",
+    padding: "var(--space-1) var(--space-2)",
+    border: 0,
+    borderRadius: "var(--radius-control)",
+    background: "transparent",
+    color: "var(--text-standard)",
+    font: "inherit",
+    textAlign: "start",
+    cursor: "default"
+  };
+  function ForwardDialog({ state, from, message, author, relay, onClose }) {
+    const { Dialog } = kit() ?? {};
+    const [target, setTarget] = React.useState(null);
+    const [pending, setPending] = React.useState(false);
+    const [error, setError] = React.useState(null);
+    const community = React.useSyncExternalStore(ctx.relay.subscribe, activeCommunity);
+    const { untagged } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
+    const invited = new Set(state.invites.map((invite) => invite.id));
+    const chats = state.chats.filter(
+      (chat) => chat.id !== from && !chat.pending && !invited.has(chat.id) && inView(chat, community, untagged)
+    );
+    const others = (chat) => (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
+    const profiles = useProfiles(relay, [...new Set(chats.flatMap(others))]);
+    if (!Dialog) return null;
+    const title = (chat) => chatTitle(state, chat, profiles);
+    const send = async () => {
+      const chat = chats.find((it) => it.id === target);
+      if (!chat) return;
+      setPending(true);
+      setError(null);
+      const problem = env.session ? await env.session.send(chat.id, forwardText(author, message.text)) : "Marmot is not ready yet.";
+      setPending(false);
+      if (problem) return setError(problem);
+      toast(`Forwarded to ${title(chat)}`);
+      onClose();
+    };
+    return h(
+      Dialog,
+      {
+        open: true,
+        onOpenChange: (open) => !open && !pending && onClose(),
+        title: "Forward message",
+        description: "Only people in the encrypted chat you pick can read it.",
+        preventClose: pending,
+        actions: h(
+          React.Fragment,
+          null,
+          h(Button, { onClick: onClose, disabled: pending }, "Cancel"),
+          h(Button, { variant: "prominent", disabled: !target, loading: pending, onClick: () => void send() }, "Forward")
+        )
+      },
+      h(
+        "blockquote",
+        {
+          className: "text-body-sm",
+          style: {
+            ...subtle,
+            margin: "0 0 var(--space-3)",
+            paddingInlineStart: "var(--space-3)",
+            borderInlineStart: "2px solid var(--border-standard)",
+            display: "-webkit-box",
+            WebkitLineClamp: 3,
+            WebkitBoxOrient: "vertical",
+            overflow: "hidden",
+            whiteSpace: "pre-wrap"
+          }
+        },
+        message.text
+      ),
+      chats.length ? h(
+        "div",
+        {
+          role: "radiogroup",
+          "aria-label": "Encrypted chats",
+          style: { display: "grid", gap: "var(--space-half, 2px)", maxHeight: "18rem", overflowY: "auto" }
+        },
+        chats.map((chat) => {
+          const first = others(chat)[0];
+          const picked = chat.id === target;
+          return h(
+            "button",
+            {
+              key: chat.id,
+              type: "button",
+              role: "radio",
+              "aria-checked": picked,
+              disabled: pending,
+              className: "text-body-sm",
+              onClick: () => setTarget(chat.id),
+              style: { ...option, background: picked ? "var(--affordance-popover-selected, var(--interaction-row-hover))" : option.background }
+            },
+            h(Avatar, { name: title(chat), src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0, size: "small" }),
+            h("span", { style: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, title(chat))
+          );
+        })
+      ) : h("p", { className: "text-body-sm", style: { ...subtle, margin: 0 } }, "You have no other encrypted chats here."),
+      error && h("p", { role: "alert", className: "text-body-sm", style: danger }, error)
+    );
+  }
+  return { MessageMenu, ForwardDialog };
 }
 
 // src/surfaces/entries.js
@@ -3706,7 +3967,7 @@ function createAlerts(env) {
     }
     if (state.chats === INITIAL.chats && state.invites === INITIAL.invites) return;
     const next = new Map([
-      ...state.chats.map((chat) => [chat.id, chat.unread]),
+      ...state.chats.map((chat) => [chat.id, { unread: chat.unread, at: chat.at }]),
       ...state.invites.map((invite) => [invite.id, "invite"])
     ]);
     if (seen)
@@ -3715,7 +3976,7 @@ function createAlerts(env) {
         if (item.muted) continue;
         if (item.invite && before !== "invite")
           alert(item, `invite:${item.id}`, "Invited you to an encrypted chat");
-        else if (!item.invite && item.unread > (typeof before === "number" ? before : 0))
+        else if (!item.invite && item.unread > (before?.unread ?? 0) && item.chat.at !== before?.at)
           alert(item, `${item.id}:${item.chat.at}`, "New encrypted message");
       }
     seen = next;
@@ -4190,6 +4451,7 @@ function apply(ctx) {
     createTimeline,
     createAgentActivity,
     createWorking,
+    createMessageActions,
     createHeader,
     createConversation,
     createPage,
