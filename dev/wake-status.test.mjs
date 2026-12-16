@@ -210,7 +210,7 @@ test("a wake goes to the membership the agent used its tools in", async (t) => {
   f.say();
   await f.poll();
   assert.equal(f.wakes[0].key, AGENT);
-  assert.deepEqual(f.wakes[0].target, { channel: SOLO, text: f.wakes[0].target.text });
+  assert.deepEqual(f.wakes[0].target, { channel: SOLO, topLevel: true, text: f.wakes[0].target.text });
   assert.equal(f.status().wake_target.membership, AGENT);
   // A key that isn't this agent's is not kept.
   f.place({ channel: "thread-channel", root: ROOT }, OTHER_AGENT);

@@ -24,10 +24,10 @@ const client = {
   signal: new AbortController().signal,
   publish: async (event) => (published.push(event), publish(AGENT_BUZZ, event)),
 };
-/** The Buzz thread the agent calls its tools from, and so is woken in. */
-const WHERE = { channel: "agent-channel", root: "c7".repeat(32) };
+/** A personal chat, where the agent calls its tools and is woken at the top level. */
+const WHERE = { channel: "agent-channel", topLevel: true };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const wokenFor = (what, chat) => wakes.filter((w) => w.key === AGENT_BUZZ && w.channel === WHERE.channel && w.root === WHERE.root && w.text.startsWith(what) && w.text.includes(chat));
+const wokenFor = (what, chat) => wakes.filter((w) => w.key === AGENT_BUZZ && w.channel === WHERE.channel && w.topLevel === true && !w.root && w.text.startsWith(what) && w.text.includes(chat));
 const call = async (name, args = {}, as = client) => JSON.parse(await agentTools.get(name).call(as, WHERE, args));
 /** `waitFor` for a check that has to call a tool. */
 async function until(what, check, timeoutMs) {
