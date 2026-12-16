@@ -27,6 +27,7 @@ export const MENU_GLYPHS = {
   check: ["M5 12l5 5l10 -10"],
 };
 
+/** A Tabler icon by `MENU_GLYPHS` name, or given as its paths. */
 export function glyph(doc, name, size) {
   const svg = doc.createElementNS(SVG_NS, "svg");
   for (const [key, value] of Object.entries({
@@ -41,7 +42,7 @@ export function glyph(doc, name, size) {
     "aria-hidden": "true",
   }))
     svg.setAttribute(key, String(value));
-  for (const part of MENU_GLYPHS[name] ?? []) {
+  for (const part of (Array.isArray(name) ? name : MENU_GLYPHS[name]) ?? []) {
     const path = doc.createElementNS(SVG_NS, "path");
     path.setAttribute("d", typeof part === "string" ? part : part.d);
     if (part.fill) {

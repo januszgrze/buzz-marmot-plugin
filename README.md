@@ -47,6 +47,13 @@ dev/strfry.conf        that relay's config
   **Mark as read**, **Mute notifications** (1 hour, 8 hours, 1 day, or until
   you turn it back on), **Rename…**, **Copy my Marmot ID**, **Archive** and
   **Leave chat…** (asks first).
+- **Message actions**: hovering a message shows Buzz's message toolbar, whose
+  "…" menu has **Copy message** (the decrypted text, to this device's
+  clipboard), **Mark as unread** (this device only: the chat stays unread from
+  that message until you open it again or pick **Mark as read**) and
+  **Forward message…**, which sends a quote to another encrypted chat and never
+  to a Buzz channel. Where Buzz doesn't show its toolbar on these rows (seen on
+  Buzz 1.0.6), the plugin draws the same toolbar and menu itself.
 - **Notifications**: new encrypted messages and invites show as OS
   notifications (title only, never message text) under Buzz's notification
   settings, as **Encrypted messages**. Muted chats stay quiet. Unread messages
@@ -295,11 +302,14 @@ file readable only by you inside its home, for machines with no keyring;
 
 ## Known limitations
 
-- **Forward re-sends as plain text.** Buzz's Forward action on an encrypted
-  message posts the decrypted text to an ordinary Buzz chat, unencrypted.
 - Text only: no attachments, reactions, edits, deletions, replies or mentions
   (formatting is sent as typed). Buzz's own react/edit/delete actions are off
-  in encrypted chats.
+  in encrypted chats, and its Copy link and Forward need a Buzz message link,
+  so they show disabled.
+- The plugin's items in a message's "…" menu, and its own toolbar where Buzz
+  shows none, copy Buzz's markup rather than use its components, which plugins
+  can't reach: hover, arrow keys and closing are handled by the plugin and may
+  drift from Buzz's own.
 - The sidebar section, its menu, the people search popup and avatars imitate
   Buzz's styling with Buzz's global CSS classes and tokens, which stock Buzz
   doesn't promise to keep; a future Buzz release may break the look.

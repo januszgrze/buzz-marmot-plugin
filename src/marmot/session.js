@@ -2,7 +2,8 @@
 import { errorText, failure, sleep } from "./envelope.js";
 import { chatRow, messageRow, otherMembers } from "./rows.js";
 import { createRunner } from "./runner.js";
-import { CHAT_KIND, COMMUNITY_TAG, CREATE_ATTEMPTS, HEX, HISTORY_LIMIT, MARMOT_RELAYS, POLL_MS, RELAY_SETTLE_MS, STREAM_RESTART_MS } from "../shared/constants.js";
+import { heldCount, readHeld, saveHeld, withHeld } from "./unread.js";
+import { CHAT_KIND, COMMUNITY_TAG, CREATE_ATTEMPTS, HEX, HEX_KEY, HISTORY_LIMIT, MARMOT_RELAYS, POLL_MS, RELAY_SETTLE_MS, STREAM_RESTART_MS } from "../shared/constants.js";
 import { shortKey } from "../shared/format.js";
 
 export const INITIAL = Object.freeze({
@@ -16,6 +17,8 @@ export const INITIAL = Object.freeze({
   invites: [],
   selected: null,
   messages: {},
+  // Chats marked unread on this device: group id -> { from, count }.
+  held: {},
   members: {},
   notice: null,
   binding: "pending", // pending | published | unsupported | failed
@@ -51,6 +54,7 @@ export function createSession(host, home, store, hooks) {
   const membersLoading = new Set();
   const account = () => store.get().account;
   const as = (...args) => ["--account", account().id, ...args];
+  const heldKey = `marmot.chats:unread:${home}`;
 
   function fail(error, step) {
     if (stopped) return;
@@ -120,6 +124,7 @@ export function createSession(host, home, store, hooks) {
       ...INITIAL,
       phase: "starting",
       home,
+      held: readHeld(heldKey),
       step: "Checking the Marmot daemon…",
     });
     const status = await wn.run(["daemon", "status"]);
@@ -198,9 +203,10 @@ export function createSession(host, home, store, hooks) {
     if (stopped) return;
     const patch = {};
     if (chats.ok)
-      patch.chats = chats.result.chats
-        .map(chatRow)
-        .sort((a, b) => b.at - a.at);
+      patch.chats = withHeld(
+        chats.result.chats.map(chatRow).sort((a, b) => b.at - a.at),
+        store.get().held,
+      );
     if (invites.ok) patch.invites = invites.result.invites.map(chatRow);
     const error = (!chats.ok && chats.error) || (!invites.ok && invites.error);
     patch.notice = error ? errorText(error) : null;
@@ -318,7 +324,8 @@ export function createSession(host, home, store, hooks) {
     if (messageFeedGroup !== groupId || !messageFeed)
       void startMessageFeed(groupId);
     await Promise.all([loadMessages(groupId), loadMembers(groupId)]);
-    if (viewing(groupId)) await markRead(groupId);
+    // Opening a chat marked unread reads it, as a Buzz channel does.
+    if (viewing(groupId)) await markRead(groupId, true);
     scheduleRefresh();
   }
 
@@ -327,13 +334,34 @@ export function createSession(host, home, store, hooks) {
     return store.get().selected === groupId && globalThis.document?.visibilityState !== "hidden";
   }
 
-  /** wn keeps the read marker per group, so unread survives reloads. */
-  async function markRead(groupId) {
+  /** wn keeps the read marker per group, so unread survives reloads. A chat
+   * marked unread stays unread while on screen unless `force`d. */
+  async function markRead(groupId, force) {
     if (!account() || stopped) return;
+    if (store.get().held[groupId]) {
+      if (!force) return;
+      hold(groupId, null);
+    }
     set((s) => ({
       chats: s.chats.map((chat) => (chat.id === groupId && chat.unread ? { ...chat, unread: 0 } : chat)),
     }));
     await wn.run(as("chats", "mark-read", groupId));
+  }
+
+  function hold(groupId, mark) {
+    const { [groupId]: _, ...held } = store.get().held;
+    if (mark) held[groupId] = mark;
+    saveHeld(heldKey, held);
+    set({ held });
+  }
+
+  /** Marks the chat unread from message `from`, on this device only. */
+  function markUnread(groupId, from) {
+    const count = heldCount(store.get().messages[groupId] ?? [], from);
+    if (!count || stopped) return;
+    hold(groupId, { from, count });
+    set((s) => ({ chats: s.chats.map((chat) => (chat.id === groupId ? { ...chat, unread: count } : chat)) }));
+    scheduleRefresh();
   }
 
   function closeChat() {
@@ -521,6 +549,7 @@ export function createSession(host, home, store, hooks) {
     openChat,
     closeChat,
     markRead,
+    markUnread,
     viewing,
     send,
     createAgentAccount,

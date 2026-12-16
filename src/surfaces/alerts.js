@@ -51,7 +51,7 @@ export function createAlerts(env) {
     // Ready comes before the first chat list; that list is the baseline.
     if (state.chats === INITIAL.chats && state.invites === INITIAL.invites) return;
     const next = new Map([
-      ...state.chats.map((chat) => [chat.id, chat.unread]),
+      ...state.chats.map((chat) => [chat.id, { unread: chat.unread, at: chat.at }]),
       ...state.invites.map((invite) => [invite.id, "invite"]),
     ]);
     if (seen)
@@ -60,7 +60,8 @@ export function createAlerts(env) {
         if (item.muted) continue;
         if (item.invite && before !== "invite")
           alert(item, `invite:${item.id}`, "Invited you to an encrypted chat");
-        else if (!item.invite && item.unread > (typeof before === "number" ? before : 0))
+        // Marking a chat unread raises its count without a new message.
+        else if (!item.invite && item.unread > (before?.unread ?? 0) && item.chat.at !== before?.at)
           alert(item, `${item.id}:${item.chat.at}`, "New encrypted message");
       }
     seen = next;

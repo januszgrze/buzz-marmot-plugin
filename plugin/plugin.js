@@ -201,6 +201,38 @@ function createRunner(host, cwd) {
   return { run, stream };
 }
 
+// src/marmot/unread.js
+function heldCount(messages, from) {
+  const index = messages.findIndex((message) => message.id === from);
+  if (index < 0) return 0;
+  return Math.max(1, messages.slice(index).filter((message) => !message.own).length);
+}
+var withHeld = (chats, held) => chats.map((chat) => held[chat.id] ? { ...chat, unread: chat.unread + held[chat.id].count } : chat);
+function unreadFrom(messages, mark, id) {
+  if (!mark) return false;
+  const from = messages.findIndex((message) => message.id === mark.from);
+  const at = messages.findIndex((message) => message.id === id);
+  return from >= 0 && at >= from;
+}
+function readHeld(key) {
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "{}");
+    return Object.fromEntries(
+      Object.entries(saved ?? {}).filter(
+        ([, mark]) => typeof mark?.from === "string" && Number.isInteger(mark.count) && mark.count > 0
+      )
+    );
+  } catch {
+    return {};
+  }
+}
+function saveHeld(key, held) {
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify(held));
+  } catch {
+  }
+}
+
 // src/shared/format.js
 function shortKey(key) {
   return key ? `${key.slice(0, 10)}…${key.slice(-6)}` : "";
@@ -220,6 +252,8 @@ var INITIAL = Object.freeze({
   invites: [],
   selected: null,
   messages: {},
+  // Chats marked unread on this device: group id -> { from, count }.
+  held: {},
   members: {},
   notice: null,
   binding: "pending",
@@ -249,6 +283,7 @@ function createSession(host, home, store, hooks) {
   const membersLoading = /* @__PURE__ */ new Set();
   const account = () => store.get().account;
   const as = (...args) => ["--account", account().id, ...args];
+  const heldKey = `marmot.chats:unread:${home}`;
   function fail(error, step) {
     if (stopped) return;
     set({ phase: "failed", error, step: step ?? store.get().step });
@@ -303,6 +338,7 @@ function createSession(host, home, store, hooks) {
       ...INITIAL,
       phase: "starting",
       home,
+      held: readHeld(heldKey),
       step: "Checking the Marmot daemon…"
     });
     const status = await wn.run(["daemon", "status"]);
@@ -375,7 +411,10 @@ function createSession(host, home, store, hooks) {
     if (stopped) return;
     const patch = {};
     if (chats.ok)
-      patch.chats = chats.result.chats.map(chatRow).sort((a, b) => b.at - a.at);
+      patch.chats = withHeld(
+        chats.result.chats.map(chatRow).sort((a, b) => b.at - a.at),
+        store.get().held
+      );
     if (invites.ok) patch.invites = invites.result.invites.map(chatRow);
     const error = !chats.ok && chats.error || !invites.ok && invites.error;
     patch.notice = error ? errorText(error) : null;
@@ -474,18 +513,35 @@ function createSession(host, home, store, hooks) {
     if (messageFeedGroup !== groupId || !messageFeed)
       void startMessageFeed(groupId);
     await Promise.all([loadMessages(groupId), loadMembers(groupId)]);
-    if (viewing(groupId)) await markRead(groupId);
+    if (viewing(groupId)) await markRead(groupId, true);
     scheduleRefresh();
   }
   function viewing(groupId) {
     return store.get().selected === groupId && globalThis.document?.visibilityState !== "hidden";
   }
-  async function markRead(groupId) {
+  async function markRead(groupId, force) {
     if (!account() || stopped) return;
+    if (store.get().held[groupId]) {
+      if (!force) return;
+      hold(groupId, null);
+    }
     set((s) => ({
       chats: s.chats.map((chat) => chat.id === groupId && chat.unread ? { ...chat, unread: 0 } : chat)
     }));
     await wn.run(as("chats", "mark-read", groupId));
+  }
+  function hold(groupId, mark) {
+    const { [groupId]: _, ...held } = store.get().held;
+    if (mark) held[groupId] = mark;
+    saveHeld(heldKey, held);
+    set({ held });
+  }
+  function markUnread(groupId, from) {
+    const count = heldCount(store.get().messages[groupId] ?? [], from);
+    if (!count || stopped) return;
+    hold(groupId, { from, count });
+    set((s) => ({ chats: s.chats.map((chat) => chat.id === groupId ? { ...chat, unread: count } : chat) }));
+    scheduleRefresh();
   }
   function closeChat() {
     set({ selected: null });
@@ -636,6 +692,7 @@ function createSession(host, home, store, hooks) {
     openChat,
     closeChat,
     markRead,
+    markUnread,
     viewing,
     send,
     createAgentAccount,
@@ -1489,7 +1546,7 @@ function createCommunity(env) {
 
 // src/conversation/conversation.js
 function createConversation(env) {
-  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents } = env;
+  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents, MessageMenu, ForwardDialog } = env;
   function Conversation({ state, chat, relay }) {
     const messages = state.messages[chat.id];
     const me = viewer();
@@ -1521,6 +1578,17 @@ function createConversation(env) {
     }));
     people.sort((a, b) => Number(!!b.src) - Number(!!a.src));
     const invited = chat.pending || state.invites.some((invite) => invite.id === chat.id);
+    const held = state.held[chat.id];
+    const [forwarding, setForwarding] = React.useState(null);
+    const actions = React.useMemo(
+      () => invited ? null : new Map(
+        (messages ?? []).map((message) => {
+          const props = { groupId: chat.id, message, unread: unreadFrom(messages, held, message.id), forward: setForwarding };
+          return [message.id, { props, menu: h(MessageMenu, props) }];
+        })
+      ),
+      [messages, held, chat.id, invited]
+    );
     const lastOwn = [...messages ?? []].reverse().find((m) => m.own)?.id;
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
@@ -1544,6 +1612,7 @@ function createConversation(env) {
           profiles,
           relay,
           me,
+          actions,
           loading: messages === void 0,
           empty: h(EmptyState, {
             title: "No messages yet.",
@@ -1567,7 +1636,15 @@ function createConversation(env) {
             submit: (draft) => void send(draft)
           }
         })
-      )
+      ),
+      forwarding && h(ForwardDialog, {
+        state,
+        from: chat.id,
+        message: forwarding,
+        author: personName(profiles, forwarding.own ? me : buzzOf(state, forwarding.from)),
+        relay,
+        onClose: () => setForwarding(null)
+      })
     );
     const Workspace = ctx.panels?.ui?.Workspace;
     return h(
@@ -1783,6 +1860,67 @@ function createHeader(env) {
   return { Identity, INFO_TITLE, INFO_LABEL, InfoIcon, InfoButton };
 }
 
+// src/shared/clipboard.js
+async function writeClipboard(host, text) {
+  if (typeof host?.writeClipboardText === "function") return host.writeClipboardText(text);
+  if (copyInPlace(text)) return void 0;
+  if (!globalThis.navigator?.clipboard?.writeText) throw new Error("Copying isn't available here.");
+  return globalThis.navigator.clipboard.writeText(text);
+}
+function copyInPlace(text) {
+  const doc = globalThis.document;
+  if (typeof doc?.execCommand !== "function") return false;
+  const focused = doc.activeElement;
+  const area = doc.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  Object.assign(area.style, { position: "fixed", top: "0", left: "0", opacity: "0", pointerEvents: "none" });
+  doc.body.append(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = doc.execCommand("copy");
+  } catch {
+  }
+  area.remove();
+  focused?.focus?.({ preventScroll: true });
+  return copied;
+}
+function notify(kit, message, tone = "success") {
+  try {
+    if (typeof kit?.toast === "function") return void kit.toast({ message, tone });
+  } catch {
+  }
+  const doc = globalThis.document;
+  if (!doc?.body) return;
+  const frame = doc.createElement("div");
+  Object.assign(frame.style, {
+    position: "fixed",
+    top: "var(--space-2)",
+    right: "var(--space-2)",
+    width: "min(26.25rem, calc(100vw - 2 * var(--space-2)))",
+    zIndex: "var(--layer-toast, 1000)"
+  });
+  const card = doc.createElement("div");
+  card.className = "buzz-toast floating-surface";
+  card.setAttribute("data-buzz-ui", "");
+  card.setAttribute("data-type", tone);
+  card.setAttribute("role", tone === "error" ? "alert" : "status");
+  const heading = doc.createElement("div");
+  heading.className = "buzz-toast-heading";
+  const body = doc.createElement("div");
+  body.className = "buzz-toast-message";
+  const title = doc.createElement("div");
+  title.className = "buzz-toast-title text-label-sm";
+  title.textContent = message;
+  body.append(title);
+  heading.append(body);
+  card.append(heading);
+  frame.append(card);
+  doc.body.append(frame);
+  setTimeout(() => frame.remove(), tone === "error" ? 6e3 : 3e3);
+}
+
 // src/shared/hooks.js
 function createHooks(env) {
   const { ctx, React, store, relaySession } = env;
@@ -1813,13 +1951,8 @@ function createHooks(env) {
     return map;
   }
   async function copy(text, done) {
-    await navigator.clipboard?.writeText(text);
-    if (done) {
-      try {
-        ctx.reflect.get("ui")?.toast?.({ message: done, tone: "success" });
-      } catch {
-      }
-    }
+    await writeClipboard(ctx.host, text);
+    if (done) notify(ctx.reflect.get("ui"), done);
   }
   return { useStore, useRelaySession, pageTarget, emptyProfiles, noProfiles, noSubscribe, useProfiles, copy };
 }
@@ -2306,7 +2439,7 @@ function glyph(doc, name, size) {
     "aria-hidden": "true"
   }))
     svg.setAttribute(key, String(value));
-  for (const part of MENU_GLYPHS[name] ?? []) {
+  for (const part of (Array.isArray(name) ? name : MENU_GLYPHS[name]) ?? []) {
     const path = doc.createElementNS(SVG_NS, "path");
     path.setAttribute("d", typeof part === "string" ? part : part.d);
     if (part.fill) {
@@ -2841,7 +2974,7 @@ function createSettings(env) {
 
 // src/conversation/timeline.js
 function createTimeline(env) {
-  const { ctx, React, h, ui, viewer, pageTarget, Button, Loading, Confirm, subtle, danger } = env;
+  const { ctx, React, h, ui, viewer, pageTarget, Button, Loading, Confirm, subtle, danger, MessageFrame } = env;
   function Invite({ chat }) {
     const [busy, setBusy] = React.useState(null);
     const [error, setError] = React.useState(null);
@@ -2909,7 +3042,7 @@ function createTimeline(env) {
   const stacks = (previous, current) => !!previous && !!current && previous.authorId === current.authorId && current.createdAt >= previous.createdAt && current.createdAt - previous.createdAt <= STACK_SECONDS && sameDay(previous.createdAt, current.createdAt);
   const noLink = () => false;
   const noMedia = () => void 0;
-  function Timeline({ rows, profiles, relay, me, loading, empty }) {
+  function Timeline({ rows, profiles, relay, me, actions, loading, empty }) {
     const scroller = React.useRef(null);
     const pinned = React.useRef(true);
     const last = rows.at(-1)?.id;
@@ -2962,22 +3095,28 @@ function createTimeline(env) {
           (row, index) => h(
             "li",
             { key: row.id },
-            // No `session` or `scope`: the rows stay read-only, so no reaction,
-            // edit, report or read-state write can reach the Buzz relay.
-            h(ui.Message, {
-              row,
-              profile: profiles.get(row.authorId),
-              participantProfiles: profiles,
-              references: relay,
-              viewer: me,
-              media: relay?.media ?? noMedia,
-              onOpenLink: noLink,
-              retry: void 0,
-              layout: "timeline",
-              day: index === 0 || !sameDay(rows[index - 1].createdAt, row.createdAt),
-              stackPrevious: stacks(rows[index - 1], row),
-              stackNext: stacks(row, rows[index + 1])
-            })
+            h(
+              MessageFrame,
+              { actions: actions?.get(row.id)?.props },
+              // No `session` or `scope`: the rows stay read-only, so no reaction,
+              // edit, report or read-state write can reach the Buzz relay. The
+              // plugin's own actions join Buzz's "…" menu as `overflowItems`.
+              h(ui.Message, {
+                row,
+                overflowItems: actions?.get(row.id)?.menu,
+                profile: profiles.get(row.authorId),
+                participantProfiles: profiles,
+                references: relay,
+                viewer: me,
+                media: relay?.media ?? noMedia,
+                onOpenLink: noLink,
+                retry: void 0,
+                layout: "timeline",
+                day: index === 0 || !sameDay(rows[index - 1].createdAt, row.createdAt),
+                stackPrevious: stacks(rows[index - 1], row),
+                stackNext: stacks(row, rows[index + 1])
+              })
+            )
           )
         )
       ),
@@ -3539,7 +3678,7 @@ function createChatActions(env) {
       !invited && {
         label: "Mark as read",
         disabled: !chat.unread,
-        onSelect: () => void session()?.markRead(chat.id)
+        onSelect: () => void session()?.markRead(chat.id, true)
       },
       !invited && (muted ? {
         label: "Unmute notifications",
@@ -3600,6 +3739,315 @@ function createChatActions(env) {
     );
   }
   return { MembersButton, ChatMenu, Confirm, UsersIcon };
+}
+
+// src/conversation/message-actions.js
+var forwardText = (author, text) => `Forwarded from ${author}:
+
+${text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")}`;
+var GLYPHS = {
+  mail: ["M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10z", "M3 7l9 6l9 -6"],
+  mailOpened: ["M3 9l9 6l9 -6l-9 -6l-9 6", "M21 9v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10", "M3 19l6 -6", "M15 13l6 6"],
+  forward: ["M15 14l4 -4l-4 -4", "M19 10h-11a4 4 0 1 0 0 8h1"],
+  dots: ["M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"],
+  copy: MENU_GLYPHS.copy
+};
+function nativeShown(frame) {
+  const bar = frame?.querySelector("[data-message-actions]");
+  if (!bar) return false;
+  try {
+    if (bar.matches(":popover-open")) return true;
+  } catch {
+  }
+  const style = globalThis.getComputedStyle?.(bar);
+  return !!style && style.opacity !== "0" && style.visibility !== "hidden" && style.display !== "none";
+}
+function createMessageActions(env) {
+  const { ctx, React, h, kit, Svg, Avatar, Button, toast, copy, subtle, danger, prefs, activeCommunity, inView, useProfiles, buzzOf, chatTitle, avatarSrc } = env;
+  const drawn = (paths, size = 16) => () => h(Svg, { size }, paths.map((d) => h("path", { key: d, d })));
+  const MailIcon = drawn(GLYPHS.mail);
+  const MailOpenedIcon = drawn(GLYPHS.mailOpened);
+  const ForwardIcon = drawn(GLYPHS.forward);
+  const DotsIcon = drawn(GLYPHS.dots, "1em");
+  const ITEM = '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"])';
+  const whenClosed = (menu, run, frames = 30) => !menu?.isConnected || !frames ? run() : requestAnimationFrame(() => whenClosed(menu, run, frames - 1));
+  function MenuRows({ children }) {
+    const ref = React.useRef(null);
+    React.useEffect(() => {
+      const menu = ref.current?.closest('[role="menu"]');
+      if (!menu) return void 0;
+      const keys = (event) => {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        const items = [...menu.querySelectorAll(ITEM)];
+        const at = items.indexOf(document.activeElement);
+        const next = items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
+        if (at < 0 || !next || !(ref.current.contains(items[at]) || ref.current.contains(next))) return;
+        event.preventDefault();
+        event.stopPropagation();
+        next.focus({ preventScroll: true });
+      };
+      menu.addEventListener("keydown", keys, true);
+      return () => menu.removeEventListener("keydown", keys, true);
+    }, []);
+    return h("div", { ref, role: "none", style: { display: "contents" } }, children);
+  }
+  function MenuRow({ icon, label, onSelect }) {
+    const [lit, setLit] = React.useState(false);
+    const run = (event) => {
+      const menu = event.currentTarget.closest('[role="menu"]');
+      event.currentTarget.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      whenClosed(menu, onSelect);
+    };
+    return h(
+      "div",
+      {
+        role: "menuitem",
+        tabIndex: -1,
+        className: "buzz-menu-item",
+        "data-highlighted": lit ? "" : void 0,
+        onPointerEnter: (event) => event.currentTarget.focus({ preventScroll: true }),
+        // Focus stays in the menu, which closes when focus leaves it.
+        onPointerLeave: (event) => event.currentTarget.closest('[role="menu"]')?.focus({ preventScroll: true }),
+        onFocus: () => setLit(true),
+        onBlur: () => setLit(false),
+        onClick: run,
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          run(event);
+        }
+      },
+      h("span", { className: "buzz-menu-icon", "aria-hidden": true }, h(icon)),
+      label
+    );
+  }
+  function MessageMenu({ groupId, message, unread, forward }) {
+    const session = () => env.session;
+    return h(
+      MenuRows,
+      null,
+      unread ? h(MenuRow, { icon: MailOpenedIcon, label: "Mark as read", onSelect: () => void session()?.markRead(groupId, true) }) : h(MenuRow, { icon: MailIcon, label: "Mark as unread", onSelect: () => session()?.markUnread(groupId, message.id) }),
+      kit()?.Dialog && message.text && h(MenuRow, { icon: ForwardIcon, label: "Forward message", onSelect: () => forward(message) })
+    );
+  }
+  function ToolButton({ label, icon, onClick, buttonRef, ...rest }) {
+    return h(
+      "button",
+      {
+        ...rest,
+        ref: buttonRef,
+        type: "button",
+        "data-buzz-ui": "",
+        className: "buzz-button",
+        "data-variant": "ghost",
+        "data-size": "sm",
+        "data-button-shape": "icon",
+        "data-icon-variant": "ghost",
+        "data-icon-shape": "control",
+        "data-icon-size": "sm",
+        "aria-label": label,
+        title: label,
+        onClick
+      },
+      h("span", { className: "buzz-button-label" }, h(icon))
+    );
+  }
+  const copyMessage = (text) => copy(text, "Message copied").catch(() => toast("Couldn’t copy. Try again from the message menu.", "error"));
+  const menuEntries = ({ groupId, message, unread, forward }) => [
+    { kind: "item", label: "Copy message", icon: GLYPHS.copy, run: () => void copyMessage(message.text) },
+    unread ? { kind: "item", label: "Mark as read", icon: GLYPHS.mailOpened, run: () => void env.session?.markRead(groupId, true) } : { kind: "item", label: "Mark as unread", icon: GLYPHS.mail, run: () => env.session?.markUnread(groupId, message.id) },
+    kit()?.Dialog && message.text && { kind: "item", label: "Forward message", icon: GLYPHS.forward, run: () => forward(message) }
+  ].filter(Boolean);
+  function FallbackBar({ actions, place, tools, setOpen }) {
+    const more = React.useRef(null);
+    const close = React.useRef(null);
+    const toggle = () => {
+      if (close.current) return close.current(true);
+      setOpen(true);
+      close.current = openMenu(more.current, "message", menuEntries(actions), () => {
+        close.current = null;
+        setOpen(false);
+      });
+    };
+    React.useEffect(() => () => close.current?.(false), []);
+    return h(
+      "div",
+      {
+        role: "group",
+        "aria-label": "Message actions",
+        "data-buzz-ui": "",
+        className: "buzz-menu-popup",
+        style: {
+          position: "absolute",
+          top: place.top,
+          right: `calc(${place.right}px - var(--space-2))`,
+          transform: "translateY(calc(-100% + var(--space-2)))",
+          zIndex: 3,
+          display: "flex",
+          alignItems: "center",
+          gap: "var(--space-half)",
+          padding: "var(--space-half)",
+          minWidth: 0,
+          maxHeight: "none",
+          overflow: "visible",
+          userSelect: "none",
+          "--floating-radius": "var(--radius-control)",
+          "--floating-inset": "var(--space-half)"
+        }
+      },
+      tools,
+      h(ToolButton, { label: "More message actions", icon: DotsIcon, buttonRef: more, "aria-haspopup": "menu", onClick: toggle })
+    );
+  }
+  let native;
+  const CHECK_MS = 300;
+  function MessageFrame({ actions, tools, children }) {
+    const ref = React.useRef(null);
+    const [near, setNear] = React.useState(false);
+    const [open, setOpen] = React.useState(false);
+    const [own, setOwn] = React.useState(false);
+    const [place, setPlace] = React.useState(null);
+    const shown = !!actions && own && (near || open);
+    React.useEffect(() => {
+      if (!near || !actions || native === true) return void 0;
+      if (native === false) setOwn(true);
+      const timer = setTimeout(() => {
+        native = nativeShown(ref.current);
+        setOwn(!native);
+      }, CHECK_MS);
+      return () => clearTimeout(timer);
+    }, [near]);
+    React.useLayoutEffect(() => {
+      if (!shown) return;
+      const frame = ref.current;
+      const anchor = frame.querySelector("[data-message-action-anchor]") ?? frame.querySelector("[data-message-attachments] > *");
+      if (!anchor) {
+        setPlace(null);
+        return;
+      }
+      const box = frame.getBoundingClientRect();
+      const at = anchor.getBoundingClientRect();
+      setPlace({ top: at.top - box.top, right: box.right - at.right });
+    }, [shown]);
+    return h(
+      "div",
+      {
+        ref,
+        style: { position: "relative" },
+        onPointerEnter: () => setNear(true),
+        onPointerLeave: () => setNear(false),
+        onFocus: () => setNear(true),
+        onBlur: (event) => !event.currentTarget.contains(event.relatedTarget) && setNear(false)
+      },
+      children,
+      shown && place && h(FallbackBar, { actions, place, tools, setOpen })
+    );
+  }
+  const option = {
+    display: "flex",
+    alignItems: "center",
+    gap: "var(--space-2)",
+    width: "100%",
+    minHeight: "var(--size-row, 2.25rem)",
+    padding: "var(--space-1) var(--space-2)",
+    border: 0,
+    borderRadius: "var(--radius-control)",
+    background: "transparent",
+    color: "var(--text-standard)",
+    font: "inherit",
+    textAlign: "start",
+    cursor: "default"
+  };
+  function ForwardDialog({ state, from, message, author, relay, onClose }) {
+    const { Dialog } = kit() ?? {};
+    const [target, setTarget] = React.useState(null);
+    const [pending, setPending] = React.useState(false);
+    const [error, setError] = React.useState(null);
+    const community = React.useSyncExternalStore(ctx.relay.subscribe, activeCommunity);
+    const { untagged } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
+    const invited = new Set(state.invites.map((invite) => invite.id));
+    const chats = state.chats.filter(
+      (chat) => chat.id !== from && !chat.pending && !invited.has(chat.id) && inView(chat, community, untagged)
+    );
+    const others = (chat) => (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
+    const profiles = useProfiles(relay, [...new Set(chats.flatMap(others))]);
+    if (!Dialog) return null;
+    const title = (chat) => chatTitle(state, chat, profiles);
+    const send = async () => {
+      const chat = chats.find((it) => it.id === target);
+      if (!chat) return;
+      setPending(true);
+      setError(null);
+      const problem = env.session ? await env.session.send(chat.id, forwardText(author, message.text)) : "Marmot is not ready yet.";
+      setPending(false);
+      if (problem) return setError(problem);
+      toast(`Forwarded to ${title(chat)}`);
+      onClose();
+    };
+    return h(
+      Dialog,
+      {
+        open: true,
+        onOpenChange: (open) => !open && !pending && onClose(),
+        title: "Forward message",
+        description: "Only people in the encrypted chat you pick can read it.",
+        preventClose: pending,
+        actions: h(
+          React.Fragment,
+          null,
+          h(Button, { onClick: onClose, disabled: pending }, "Cancel"),
+          h(Button, { variant: "prominent", disabled: !target, loading: pending, onClick: () => void send() }, "Forward")
+        )
+      },
+      h(
+        "blockquote",
+        {
+          className: "text-body-sm",
+          style: {
+            ...subtle,
+            margin: "0 0 var(--space-3)",
+            paddingInlineStart: "var(--space-3)",
+            borderInlineStart: "2px solid var(--border-standard)",
+            display: "-webkit-box",
+            WebkitLineClamp: 3,
+            WebkitBoxOrient: "vertical",
+            overflow: "hidden",
+            whiteSpace: "pre-wrap"
+          }
+        },
+        message.text
+      ),
+      chats.length ? h(
+        "div",
+        {
+          role: "radiogroup",
+          "aria-label": "Encrypted chats",
+          style: { display: "grid", gap: "var(--space-half, 2px)", maxHeight: "18rem", overflowY: "auto" }
+        },
+        chats.map((chat) => {
+          const first = others(chat)[0];
+          const picked = chat.id === target;
+          return h(
+            "button",
+            {
+              key: chat.id,
+              type: "button",
+              role: "radio",
+              "aria-checked": picked,
+              disabled: pending,
+              className: "text-body-sm",
+              onClick: () => setTarget(chat.id),
+              style: { ...option, background: picked ? "var(--affordance-popover-selected, var(--interaction-row-hover))" : option.background }
+            },
+            h(Avatar, { name: title(chat), src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0, size: "small" }),
+            h("span", { style: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, title(chat))
+          );
+        })
+      ) : h("p", { className: "text-body-sm", style: { ...subtle, margin: 0 } }, "You have no other encrypted chats here."),
+      error && h("p", { role: "alert", className: "text-body-sm", style: danger }, error)
+    );
+  }
+  return { MessageMenu, MessageFrame, ToolButton, ForwardDialog };
 }
 
 // src/surfaces/entries.js
@@ -3706,7 +4154,7 @@ function createAlerts(env) {
     }
     if (state.chats === INITIAL.chats && state.invites === INITIAL.invites) return;
     const next = new Map([
-      ...state.chats.map((chat) => [chat.id, chat.unread]),
+      ...state.chats.map((chat) => [chat.id, { unread: chat.unread, at: chat.at }]),
       ...state.invites.map((invite) => [invite.id, "invite"])
     ]);
     if (seen)
@@ -3715,7 +4163,7 @@ function createAlerts(env) {
         if (item.muted) continue;
         if (item.invite && before !== "invite")
           alert(item, `invite:${item.id}`, "Invited you to an encrypted chat");
-        else if (!item.invite && item.unread > (typeof before === "number" ? before : 0))
+        else if (!item.invite && item.unread > (before?.unread ?? 0) && item.chat.at !== before?.at)
           alert(item, `${item.id}:${item.chat.at}`, "New encrypted message");
       }
     seen = next;
@@ -4087,12 +4535,7 @@ function createUi(env) {
     if (Host) return h(Host, { icon, "aria-label": label, title: label, onClick, variant: "ghost", size: "sm", ...rest });
     return h(Button, { variant: "ghost", "aria-label": label, title: label, onClick, children: icon, ...rest });
   }
-  const toast = (message, tone = "success") => {
-    try {
-      kit()?.toast?.({ message, tone });
-    } catch {
-    }
-  };
+  const toast = (message, tone = "success") => notify(kit(), message, tone);
   function Button({ variant = "subtle", loading, ...props }) {
     const Host = kit()?.Button;
     if (Host) return h(Host, { variant, size: "sm", loading, ...props });
@@ -4187,9 +4630,10 @@ function apply(ctx) {
     createEntries,
     createToField,
     createNewChat,
-    createTimeline,
     createAgentActivity,
     createWorking,
+    createMessageActions,
+    createTimeline,
     createHeader,
     createConversation,
     createPage,

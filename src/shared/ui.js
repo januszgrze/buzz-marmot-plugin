@@ -1,5 +1,6 @@
 // Presentation helpers in Buzz's markup and tokens: icons, avatars, buttons, styles.
 import { errorText } from "../marmot/envelope.js";
+import { notify } from "./clipboard.js";
 import { MARMOT_RELAYS } from "./constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
@@ -196,12 +197,7 @@ export function createUi(env) {
     return h(Button, { variant: "ghost", "aria-label": label, title: label, onClick, children: icon, ...rest });
   }
 
-  /** A host toast; quiet on hosts without one. */
-  const toast = (message, tone = "success") => {
-    try {
-      kit()?.toast?.({ message, tone });
-    } catch {}
-  };
+  const toast = (message, tone = "success") => notify(kit(), message, tone);
 
   function Button({ variant = "subtle", loading, ...props }) {
     const Host = kit()?.Button;

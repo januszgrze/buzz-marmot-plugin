@@ -1,4 +1,5 @@
 // React hooks over the plugin store and Buzz's relay session, plus navigation targets.
+import { writeClipboard, notify } from "./clipboard.js";
 import { HEX_KEY, PAGE_ID, PLUGIN_ID } from "./constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
@@ -35,14 +36,10 @@ export function createHooks(env) {
     return map;
   }
 
-  /** Copies `text`; with `done`, says so in a host toast. */
+  /** Copies `text`; with `done`, says so in a toast. */
   async function copy(text, done) {
-    await navigator.clipboard?.writeText(text);
-    if (done) {
-      try {
-        ctx.reflect.get("ui")?.toast?.({ message: done, tone: "success" });
-      } catch {}
-    }
+    await writeClipboard(ctx.host, text);
+    if (done) notify(ctx.reflect.get("ui"), done);
   }
   return { useStore, useRelaySession, pageTarget, emptyProfiles, noProfiles, noSubscribe, useProfiles, copy };
 }

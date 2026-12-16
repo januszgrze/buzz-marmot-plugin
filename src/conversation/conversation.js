@@ -1,7 +1,9 @@
 // One encrypted conversation in Buzz's tab workspace.
+import { unreadFrom } from "../marmot/unread.js";
+
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createConversation(env) {
-  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents } = env;
+  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents, MessageMenu, ForwardDialog } = env;
 
   /** One encrypted conversation in Buzz's tab workspace, rows and composer. */
   function Conversation({ state, chat, relay }) {
@@ -36,6 +38,21 @@ export function createConversation(env) {
     }));
     people.sort((a, b) => Number(!!b.src) - Number(!!a.src));
     const invited = chat.pending || state.invites.some((invite) => invite.id === chat.id);
+    const held = state.held[chat.id];
+    const [forwarding, setForwarding] = React.useState(null);
+    // Built once per change so Buzz's memoized rows don't all re-render.
+    const actions = React.useMemo(
+      () =>
+        invited
+          ? null
+          : new Map(
+              (messages ?? []).map((message) => {
+                const props = { groupId: chat.id, message, unread: unreadFrom(messages, held, message.id), forward: setForwarding };
+                return [message.id, { props, menu: h(MessageMenu, props) }];
+              }),
+            ),
+      [messages, held, chat.id, invited],
+    );
     const lastOwn = [...(messages ?? [])].reverse().find((m) => m.own)?.id;
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
@@ -59,6 +76,7 @@ export function createConversation(env) {
           profiles,
           relay,
           me,
+          actions,
           loading: messages === undefined,
           empty: h(EmptyState, {
             title: "No messages yet.",
@@ -91,6 +109,15 @@ export function createConversation(env) {
                 },
               }),
       ),
+      forwarding &&
+        h(ForwardDialog, {
+          state,
+          from: chat.id,
+          message: forwarding,
+          author: personName(profiles, forwarding.own ? me : buzzOf(state, forwarding.from)),
+          relay,
+          onClose: () => setForwarding(null),
+        }),
     );
     const Workspace = ctx.panels?.ui?.Workspace;
     return h(
