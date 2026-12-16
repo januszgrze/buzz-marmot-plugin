@@ -41,20 +41,15 @@ export function createConversation(env) {
     const held = state.held[chat.id];
     const [forwarding, setForwarding] = React.useState(null);
     // Built once per change so Buzz's memoized rows don't all re-render.
-    const menus = React.useMemo(
+    const actions = React.useMemo(
       () =>
         invited
           ? null
           : new Map(
-              (messages ?? []).map((message) => [
-                message.id,
-                h(MessageMenu, {
-                  groupId: chat.id,
-                  message,
-                  unread: unreadFrom(messages, held, message.id),
-                  forward: setForwarding,
-                }),
-              ]),
+              (messages ?? []).map((message) => {
+                const props = { groupId: chat.id, message, unread: unreadFrom(messages, held, message.id), forward: setForwarding };
+                return [message.id, { props, menu: h(MessageMenu, props) }];
+              }),
             ),
       [messages, held, chat.id, invited],
     );
@@ -81,7 +76,7 @@ export function createConversation(env) {
           profiles,
           relay,
           me,
-          menus,
+          actions,
           loading: messages === undefined,
           empty: h(EmptyState, {
             title: "No messages yet.",

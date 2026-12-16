@@ -1,7 +1,8 @@
-// Per-message actions for encrypted chats, in the "…" menu of Buzz's own
-// message rows: mark unread or read, and forward to another encrypted chat.
-// Buzz adds Copy message itself; its Copy link and Forward need a Buzz
-// channel, so they stay off for these rows.
+// Per-message actions for encrypted chats. Where Buzz shows its own message
+// toolbar, the plugin's items join its "…" menu; where it doesn't (seen on
+// Buzz 1.0.6), the plugin draws that toolbar and menu in Buzz's markup. Buzz's
+// Copy link and Forward need a Buzz channel, so they stay off for these rows.
+import { MENU_GLYPHS, openMenu } from "../sidebar/menu.js";
 
 /** A forwarded message's text: who wrote it, then the message quoted. */
 export const forwardText = (author, text) =>
@@ -10,16 +11,36 @@ export const forwardText = (author, text) =>
     .map((line) => (line ? `> ${line}` : ">"))
     .join("\n")}`;
 
+// Buzz's Tabler mail, mail-opened, arrow-forward-up and dots.
+export const GLYPHS = {
+  mail: ["M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10z", "M3 7l9 6l9 -6"],
+  mailOpened: ["M3 9l9 6l9 -6l-9 -6l-9 6", "M21 9v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10", "M3 19l6 -6", "M15 13l6 6"],
+  forward: ["M15 14l4 -4l-4 -4", "M19 10h-11a4 4 0 1 0 0 8h1"],
+  dots: ["M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"],
+  copy: MENU_GLYPHS.copy,
+};
+
+/** Whether Buzz's own toolbar in `frame` is on screen: open as a popover, or
+ * laid out visibly where it doesn't float. */
+export function nativeShown(frame) {
+  const bar = frame?.querySelector("[data-message-actions]");
+  if (!bar) return false;
+  try {
+    if (bar.matches(":popover-open")) return true;
+  } catch {}
+  const style = globalThis.getComputedStyle?.(bar);
+  return !!style && style.opacity !== "0" && style.visibility !== "hidden" && style.display !== "none";
+}
+
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createMessageActions(env) {
-  const { ctx, React, h, kit, Svg, Avatar, Button, toast, subtle, danger, prefs, activeCommunity, inView, useProfiles, buzzOf, chatTitle, avatarSrc } = env;
+  const { ctx, React, h, kit, Svg, Avatar, Button, toast, copy, subtle, danger, prefs, activeCommunity, inView, useProfiles, buzzOf, chatTitle, avatarSrc } = env;
 
-  // Buzz's Tabler mail, mail-opened and arrow-forward-up at menu size.
-  const MailIcon = () =>
-    h(Svg, { size: 16 }, h("path", { d: "M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10zM3 7l9 6l9 -6" }));
-  const MailOpenedIcon = () =>
-    h(Svg, { size: 16 }, h("path", { d: "M3 9l9 6l9 -6l-9 -6l-9 6M21 9v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10M3 19l6 -6M15 13l6 6" }));
-  const ForwardIcon = () => h(Svg, { size: 16 }, h("path", { d: "M15 14l4 -4l-4 -4M19 10h-11a4 4 0 1 0 0 8h1" }));
+  const drawn = (paths, size = 16) => () => h(Svg, { size }, paths.map((d) => h("path", { key: d, d })));
+  const MailIcon = drawn(GLYPHS.mail);
+  const MailOpenedIcon = drawn(GLYPHS.mailOpened);
+  const ForwardIcon = drawn(GLYPHS.forward);
+  const DotsIcon = drawn(GLYPHS.dots, "1em");
 
   const ITEM = '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"])';
   // The menu unmounts once its exit ends; a dialog opened before then would
@@ -94,6 +115,139 @@ export function createMessageActions(env) {
       kit()?.Dialog &&
         message.text &&
         h(MenuRow, { icon: ForwardIcon, label: "Forward message", onSelect: () => forward(message) }),
+    );
+  }
+
+  /** Buzz's IconButton markup (ghost, small), which the plugin kit doesn't offer
+   * on every host. */
+  function ToolButton({ label, icon, onClick, buttonRef, ...rest }) {
+    return h(
+      "button",
+      {
+        ...rest,
+        ref: buttonRef,
+        type: "button",
+        "data-buzz-ui": "",
+        className: "buzz-button",
+        "data-variant": "ghost",
+        "data-size": "sm",
+        "data-button-shape": "icon",
+        "data-icon-variant": "ghost",
+        "data-icon-shape": "control",
+        "data-icon-size": "sm",
+        "aria-label": label,
+        title: label,
+        onClick,
+      },
+      h("span", { className: "buzz-button-label" }, h(icon)),
+    );
+  }
+
+  const copyMessage = (text) =>
+    copy(text, "Message copied").catch(() => toast("Couldn’t copy. Try again from the message menu.", "error"));
+
+  /** The fallback "…" menu: Buzz's order, without the link it can't make. */
+  const menuEntries = ({ groupId, message, unread, forward }) =>
+    [
+      { kind: "item", label: "Copy message", icon: GLYPHS.copy, run: () => void copyMessage(message.text) },
+      unread
+        ? { kind: "item", label: "Mark as read", icon: GLYPHS.mailOpened, run: () => void env.session?.markRead(groupId, true) }
+        : { kind: "item", label: "Mark as unread", icon: GLYPHS.mail, run: () => env.session?.markUnread(groupId, message.id) },
+      kit()?.Dialog &&
+        message.text && { kind: "item", label: "Forward message", icon: GLYPHS.forward, run: () => forward(message) },
+    ].filter(Boolean);
+
+  /** The toolbar Buzz floats over a hovered message, at its place: above the
+   * message's top edge, overlapping it, ending at its far side. */
+  function FallbackBar({ actions, place, tools, setOpen }) {
+    const more = React.useRef(null);
+    const close = React.useRef(null);
+    const toggle = () => {
+      if (close.current) return close.current(true);
+      setOpen(true);
+      close.current = openMenu(more.current, "message", menuEntries(actions), () => {
+        close.current = null;
+        setOpen(false);
+      });
+    };
+    React.useEffect(() => () => close.current?.(false), []);
+    return h(
+      "div",
+      {
+        role: "group",
+        "aria-label": "Message actions",
+        "data-buzz-ui": "",
+        className: "buzz-menu-popup",
+        style: {
+          position: "absolute",
+          top: place.top,
+          right: `calc(${place.right}px - var(--space-2))`,
+          transform: "translateY(calc(-100% + var(--space-2)))",
+          zIndex: 3,
+          display: "flex",
+          alignItems: "center",
+          gap: "var(--space-half)",
+          padding: "var(--space-half)",
+          minWidth: 0,
+          maxHeight: "none",
+          overflow: "visible",
+          userSelect: "none",
+          "--floating-radius": "var(--radius-control)",
+          "--floating-inset": "var(--space-half)",
+        },
+      },
+      tools,
+      h(ToolButton, { label: "More message actions", icon: DotsIcon, buttonRef: more, "aria-haspopup": "menu", onClick: toggle }),
+    );
+  }
+
+  // Whether Buzz's own toolbar shows on hover: unknown until a message is
+  // hovered, then remembered; once seen, the plugin never draws its own.
+  let native;
+  const CHECK_MS = 300;
+
+  /** A message row, with the plugin's toolbar where Buzz shows none. */
+  function MessageFrame({ actions, tools, children }) {
+    const ref = React.useRef(null);
+    const [near, setNear] = React.useState(false);
+    const [open, setOpen] = React.useState(false);
+    const [own, setOwn] = React.useState(false);
+    const [place, setPlace] = React.useState(null);
+    const shown = !!actions && own && (near || open);
+    React.useEffect(() => {
+      if (!near || !actions || native === true) return undefined;
+      if (native === false) setOwn(true);
+      const timer = setTimeout(() => {
+        native = nativeShown(ref.current);
+        setOwn(!native);
+      }, CHECK_MS);
+      return () => clearTimeout(timer);
+    }, [near]);
+    React.useLayoutEffect(() => {
+      if (!shown) return;
+      const frame = ref.current;
+      const anchor =
+        frame.querySelector("[data-message-action-anchor]") ?? frame.querySelector("[data-message-attachments] > *");
+      if (!anchor) {
+        setPlace(null);
+        return;
+      }
+      const box = frame.getBoundingClientRect();
+      const at = anchor.getBoundingClientRect();
+      setPlace({ top: at.top - box.top, right: box.right - at.right });
+    }, [shown]);
+    return h(
+      "div",
+      {
+        ref,
+        style: { position: "relative" },
+        onPointerEnter: () => setNear(true),
+        onPointerLeave: () => setNear(false),
+        onFocus: () => setNear(true),
+        onBlur: (event) => !event.currentTarget.contains(event.relatedTarget) && setNear(false),
+      },
+      children,
+      shown && place && h(FallbackBar, { actions, place, tools, setOpen }),
     );
   }
 
@@ -208,5 +362,5 @@ export function createMessageActions(env) {
       error && h("p", { role: "alert", className: "text-body-sm", style: danger }, error),
     );
   }
-  return { MessageMenu, ForwardDialog };
+  return { MessageMenu, MessageFrame, ToolButton, ForwardDialog };
 }

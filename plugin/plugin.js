@@ -1580,17 +1580,12 @@ function createConversation(env) {
     const invited = chat.pending || state.invites.some((invite) => invite.id === chat.id);
     const held = state.held[chat.id];
     const [forwarding, setForwarding] = React.useState(null);
-    const menus = React.useMemo(
+    const actions = React.useMemo(
       () => invited ? null : new Map(
-        (messages ?? []).map((message) => [
-          message.id,
-          h(MessageMenu, {
-            groupId: chat.id,
-            message,
-            unread: unreadFrom(messages, held, message.id),
-            forward: setForwarding
-          })
-        ])
+        (messages ?? []).map((message) => {
+          const props = { groupId: chat.id, message, unread: unreadFrom(messages, held, message.id), forward: setForwarding };
+          return [message.id, { props, menu: h(MessageMenu, props) }];
+        })
       ),
       [messages, held, chat.id, invited]
     );
@@ -1617,7 +1612,7 @@ function createConversation(env) {
           profiles,
           relay,
           me,
-          menus,
+          actions,
           loading: messages === void 0,
           empty: h(EmptyState, {
             title: "No messages yet.",
@@ -1865,6 +1860,67 @@ function createHeader(env) {
   return { Identity, INFO_TITLE, INFO_LABEL, InfoIcon, InfoButton };
 }
 
+// src/shared/clipboard.js
+async function writeClipboard(host, text) {
+  if (typeof host?.writeClipboardText === "function") return host.writeClipboardText(text);
+  if (copyInPlace(text)) return void 0;
+  if (!globalThis.navigator?.clipboard?.writeText) throw new Error("Copying isn't available here.");
+  return globalThis.navigator.clipboard.writeText(text);
+}
+function copyInPlace(text) {
+  const doc = globalThis.document;
+  if (typeof doc?.execCommand !== "function") return false;
+  const focused = doc.activeElement;
+  const area = doc.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  Object.assign(area.style, { position: "fixed", top: "0", left: "0", opacity: "0", pointerEvents: "none" });
+  doc.body.append(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = doc.execCommand("copy");
+  } catch {
+  }
+  area.remove();
+  focused?.focus?.({ preventScroll: true });
+  return copied;
+}
+function notify(kit, message, tone = "success") {
+  try {
+    if (typeof kit?.toast === "function") return void kit.toast({ message, tone });
+  } catch {
+  }
+  const doc = globalThis.document;
+  if (!doc?.body) return;
+  const frame = doc.createElement("div");
+  Object.assign(frame.style, {
+    position: "fixed",
+    top: "var(--space-2)",
+    right: "var(--space-2)",
+    width: "min(26.25rem, calc(100vw - 2 * var(--space-2)))",
+    zIndex: "var(--layer-toast, 1000)"
+  });
+  const card = doc.createElement("div");
+  card.className = "buzz-toast floating-surface";
+  card.setAttribute("data-buzz-ui", "");
+  card.setAttribute("data-type", tone);
+  card.setAttribute("role", tone === "error" ? "alert" : "status");
+  const heading = doc.createElement("div");
+  heading.className = "buzz-toast-heading";
+  const body = doc.createElement("div");
+  body.className = "buzz-toast-message";
+  const title = doc.createElement("div");
+  title.className = "buzz-toast-title text-label-sm";
+  title.textContent = message;
+  body.append(title);
+  heading.append(body);
+  card.append(heading);
+  frame.append(card);
+  doc.body.append(frame);
+  setTimeout(() => frame.remove(), tone === "error" ? 6e3 : 3e3);
+}
+
 // src/shared/hooks.js
 function createHooks(env) {
   const { ctx, React, store, relaySession } = env;
@@ -1895,13 +1951,8 @@ function createHooks(env) {
     return map;
   }
   async function copy(text, done) {
-    await navigator.clipboard?.writeText(text);
-    if (done) {
-      try {
-        ctx.reflect.get("ui")?.toast?.({ message: done, tone: "success" });
-      } catch {
-      }
-    }
+    await writeClipboard(ctx.host, text);
+    if (done) notify(ctx.reflect.get("ui"), done);
   }
   return { useStore, useRelaySession, pageTarget, emptyProfiles, noProfiles, noSubscribe, useProfiles, copy };
 }
@@ -2388,7 +2439,7 @@ function glyph(doc, name, size) {
     "aria-hidden": "true"
   }))
     svg.setAttribute(key, String(value));
-  for (const part of MENU_GLYPHS[name] ?? []) {
+  for (const part of (Array.isArray(name) ? name : MENU_GLYPHS[name]) ?? []) {
     const path = doc.createElementNS(SVG_NS, "path");
     path.setAttribute("d", typeof part === "string" ? part : part.d);
     if (part.fill) {
@@ -2923,7 +2974,7 @@ function createSettings(env) {
 
 // src/conversation/timeline.js
 function createTimeline(env) {
-  const { ctx, React, h, ui, viewer, pageTarget, Button, Loading, Confirm, subtle, danger } = env;
+  const { ctx, React, h, ui, viewer, pageTarget, Button, Loading, Confirm, subtle, danger, MessageFrame } = env;
   function Invite({ chat }) {
     const [busy, setBusy] = React.useState(null);
     const [error, setError] = React.useState(null);
@@ -2991,7 +3042,7 @@ function createTimeline(env) {
   const stacks = (previous, current) => !!previous && !!current && previous.authorId === current.authorId && current.createdAt >= previous.createdAt && current.createdAt - previous.createdAt <= STACK_SECONDS && sameDay(previous.createdAt, current.createdAt);
   const noLink = () => false;
   const noMedia = () => void 0;
-  function Timeline({ rows, profiles, relay, me, menus, loading, empty }) {
+  function Timeline({ rows, profiles, relay, me, actions, loading, empty }) {
     const scroller = React.useRef(null);
     const pinned = React.useRef(true);
     const last = rows.at(-1)?.id;
@@ -3044,24 +3095,28 @@ function createTimeline(env) {
           (row, index) => h(
             "li",
             { key: row.id },
-            // No `session` or `scope`: the rows stay read-only, so no reaction,
-            // edit, report or read-state write can reach the Buzz relay. The
-            // plugin's own actions join Buzz's "…" menu as `overflowItems`.
-            h(ui.Message, {
-              row,
-              overflowItems: menus?.get(row.id),
-              profile: profiles.get(row.authorId),
-              participantProfiles: profiles,
-              references: relay,
-              viewer: me,
-              media: relay?.media ?? noMedia,
-              onOpenLink: noLink,
-              retry: void 0,
-              layout: "timeline",
-              day: index === 0 || !sameDay(rows[index - 1].createdAt, row.createdAt),
-              stackPrevious: stacks(rows[index - 1], row),
-              stackNext: stacks(row, rows[index + 1])
-            })
+            h(
+              MessageFrame,
+              { actions: actions?.get(row.id)?.props },
+              // No `session` or `scope`: the rows stay read-only, so no reaction,
+              // edit, report or read-state write can reach the Buzz relay. The
+              // plugin's own actions join Buzz's "…" menu as `overflowItems`.
+              h(ui.Message, {
+                row,
+                overflowItems: actions?.get(row.id)?.menu,
+                profile: profiles.get(row.authorId),
+                participantProfiles: profiles,
+                references: relay,
+                viewer: me,
+                media: relay?.media ?? noMedia,
+                onOpenLink: noLink,
+                retry: void 0,
+                layout: "timeline",
+                day: index === 0 || !sameDay(rows[index - 1].createdAt, row.createdAt),
+                stackPrevious: stacks(rows[index - 1], row),
+                stackNext: stacks(row, rows[index + 1])
+              })
+            )
           )
         )
       ),
@@ -3690,11 +3745,30 @@ function createChatActions(env) {
 var forwardText = (author, text) => `Forwarded from ${author}:
 
 ${text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")}`;
+var GLYPHS = {
+  mail: ["M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10z", "M3 7l9 6l9 -6"],
+  mailOpened: ["M3 9l9 6l9 -6l-9 -6l-9 6", "M21 9v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10", "M3 19l6 -6", "M15 13l6 6"],
+  forward: ["M15 14l4 -4l-4 -4", "M19 10h-11a4 4 0 1 0 0 8h1"],
+  dots: ["M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0", "M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"],
+  copy: MENU_GLYPHS.copy
+};
+function nativeShown(frame) {
+  const bar = frame?.querySelector("[data-message-actions]");
+  if (!bar) return false;
+  try {
+    if (bar.matches(":popover-open")) return true;
+  } catch {
+  }
+  const style = globalThis.getComputedStyle?.(bar);
+  return !!style && style.opacity !== "0" && style.visibility !== "hidden" && style.display !== "none";
+}
 function createMessageActions(env) {
-  const { ctx, React, h, kit, Svg, Avatar, Button, toast, subtle, danger, prefs, activeCommunity, inView, useProfiles, buzzOf, chatTitle, avatarSrc } = env;
-  const MailIcon = () => h(Svg, { size: 16 }, h("path", { d: "M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10zM3 7l9 6l9 -6" }));
-  const MailOpenedIcon = () => h(Svg, { size: 16 }, h("path", { d: "M3 9l9 6l9 -6l-9 -6l-9 6M21 9v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10M3 19l6 -6M15 13l6 6" }));
-  const ForwardIcon = () => h(Svg, { size: 16 }, h("path", { d: "M15 14l4 -4l-4 -4M19 10h-11a4 4 0 1 0 0 8h1" }));
+  const { ctx, React, h, kit, Svg, Avatar, Button, toast, copy, subtle, danger, prefs, activeCommunity, inView, useProfiles, buzzOf, chatTitle, avatarSrc } = env;
+  const drawn = (paths, size = 16) => () => h(Svg, { size }, paths.map((d) => h("path", { key: d, d })));
+  const MailIcon = drawn(GLYPHS.mail);
+  const MailOpenedIcon = drawn(GLYPHS.mailOpened);
+  const ForwardIcon = drawn(GLYPHS.forward);
+  const DotsIcon = drawn(GLYPHS.dots, "1em");
   const ITEM = '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"])';
   const whenClosed = (menu, run, frames = 30) => !menu?.isConnected || !frames ? run() : requestAnimationFrame(() => whenClosed(menu, run, frames - 1));
   function MenuRows({ children }) {
@@ -3754,6 +3828,119 @@ function createMessageActions(env) {
       null,
       unread ? h(MenuRow, { icon: MailOpenedIcon, label: "Mark as read", onSelect: () => void session()?.markRead(groupId, true) }) : h(MenuRow, { icon: MailIcon, label: "Mark as unread", onSelect: () => session()?.markUnread(groupId, message.id) }),
       kit()?.Dialog && message.text && h(MenuRow, { icon: ForwardIcon, label: "Forward message", onSelect: () => forward(message) })
+    );
+  }
+  function ToolButton({ label, icon, onClick, buttonRef, ...rest }) {
+    return h(
+      "button",
+      {
+        ...rest,
+        ref: buttonRef,
+        type: "button",
+        "data-buzz-ui": "",
+        className: "buzz-button",
+        "data-variant": "ghost",
+        "data-size": "sm",
+        "data-button-shape": "icon",
+        "data-icon-variant": "ghost",
+        "data-icon-shape": "control",
+        "data-icon-size": "sm",
+        "aria-label": label,
+        title: label,
+        onClick
+      },
+      h("span", { className: "buzz-button-label" }, h(icon))
+    );
+  }
+  const copyMessage = (text) => copy(text, "Message copied").catch(() => toast("Couldn’t copy. Try again from the message menu.", "error"));
+  const menuEntries = ({ groupId, message, unread, forward }) => [
+    { kind: "item", label: "Copy message", icon: GLYPHS.copy, run: () => void copyMessage(message.text) },
+    unread ? { kind: "item", label: "Mark as read", icon: GLYPHS.mailOpened, run: () => void env.session?.markRead(groupId, true) } : { kind: "item", label: "Mark as unread", icon: GLYPHS.mail, run: () => env.session?.markUnread(groupId, message.id) },
+    kit()?.Dialog && message.text && { kind: "item", label: "Forward message", icon: GLYPHS.forward, run: () => forward(message) }
+  ].filter(Boolean);
+  function FallbackBar({ actions, place, tools, setOpen }) {
+    const more = React.useRef(null);
+    const close = React.useRef(null);
+    const toggle = () => {
+      if (close.current) return close.current(true);
+      setOpen(true);
+      close.current = openMenu(more.current, "message", menuEntries(actions), () => {
+        close.current = null;
+        setOpen(false);
+      });
+    };
+    React.useEffect(() => () => close.current?.(false), []);
+    return h(
+      "div",
+      {
+        role: "group",
+        "aria-label": "Message actions",
+        "data-buzz-ui": "",
+        className: "buzz-menu-popup",
+        style: {
+          position: "absolute",
+          top: place.top,
+          right: `calc(${place.right}px - var(--space-2))`,
+          transform: "translateY(calc(-100% + var(--space-2)))",
+          zIndex: 3,
+          display: "flex",
+          alignItems: "center",
+          gap: "var(--space-half)",
+          padding: "var(--space-half)",
+          minWidth: 0,
+          maxHeight: "none",
+          overflow: "visible",
+          userSelect: "none",
+          "--floating-radius": "var(--radius-control)",
+          "--floating-inset": "var(--space-half)"
+        }
+      },
+      tools,
+      h(ToolButton, { label: "More message actions", icon: DotsIcon, buttonRef: more, "aria-haspopup": "menu", onClick: toggle })
+    );
+  }
+  let native;
+  const CHECK_MS = 300;
+  function MessageFrame({ actions, tools, children }) {
+    const ref = React.useRef(null);
+    const [near, setNear] = React.useState(false);
+    const [open, setOpen] = React.useState(false);
+    const [own, setOwn] = React.useState(false);
+    const [place, setPlace] = React.useState(null);
+    const shown = !!actions && own && (near || open);
+    React.useEffect(() => {
+      if (!near || !actions || native === true) return void 0;
+      if (native === false) setOwn(true);
+      const timer = setTimeout(() => {
+        native = nativeShown(ref.current);
+        setOwn(!native);
+      }, CHECK_MS);
+      return () => clearTimeout(timer);
+    }, [near]);
+    React.useLayoutEffect(() => {
+      if (!shown) return;
+      const frame = ref.current;
+      const anchor = frame.querySelector("[data-message-action-anchor]") ?? frame.querySelector("[data-message-attachments] > *");
+      if (!anchor) {
+        setPlace(null);
+        return;
+      }
+      const box = frame.getBoundingClientRect();
+      const at = anchor.getBoundingClientRect();
+      setPlace({ top: at.top - box.top, right: box.right - at.right });
+    }, [shown]);
+    return h(
+      "div",
+      {
+        ref,
+        style: { position: "relative" },
+        onPointerEnter: () => setNear(true),
+        onPointerLeave: () => setNear(false),
+        onFocus: () => setNear(true),
+        onBlur: (event) => !event.currentTarget.contains(event.relatedTarget) && setNear(false)
+      },
+      children,
+      shown && place && h(FallbackBar, { actions, place, tools, setOpen })
     );
   }
   const option = {
@@ -3860,7 +4047,7 @@ function createMessageActions(env) {
       error && h("p", { role: "alert", className: "text-body-sm", style: danger }, error)
     );
   }
-  return { MessageMenu, ForwardDialog };
+  return { MessageMenu, MessageFrame, ToolButton, ForwardDialog };
 }
 
 // src/surfaces/entries.js
@@ -4348,12 +4535,7 @@ function createUi(env) {
     if (Host) return h(Host, { icon, "aria-label": label, title: label, onClick, variant: "ghost", size: "sm", ...rest });
     return h(Button, { variant: "ghost", "aria-label": label, title: label, onClick, children: icon, ...rest });
   }
-  const toast = (message, tone = "success") => {
-    try {
-      kit()?.toast?.({ message, tone });
-    } catch {
-    }
-  };
+  const toast = (message, tone = "success") => notify(kit(), message, tone);
   function Button({ variant = "subtle", loading, ...props }) {
     const Host = kit()?.Button;
     if (Host) return h(Host, { variant, size: "sm", loading, ...props });
@@ -4448,10 +4630,10 @@ function apply(ctx) {
     createEntries,
     createToField,
     createNewChat,
-    createTimeline,
     createAgentActivity,
     createWorking,
     createMessageActions,
+    createTimeline,
     createHeader,
     createConversation,
     createPage,

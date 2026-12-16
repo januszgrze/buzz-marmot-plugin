@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { forwardText } from "../src/conversation/message-actions.js";
+import { forwardText, nativeShown } from "../src/conversation/message-actions.js";
+import { notify, writeClipboard } from "../src/shared/clipboard.js";
 import { INITIAL, createSession } from "../src/marmot/session.js";
 import { heldCount, readHeld, unreadFrom, withHeld } from "../src/marmot/unread.js";
 import { createStore } from "../src/shared/store.js";
@@ -49,6 +50,74 @@ test("saved marks are read back only when well formed", (t) => {
 
 test("a forward quotes the message under its author", () => {
   assert.equal(forwardText("Ana", "hi\n\nthere"), "Forwarded from Ana:\n\n> hi\n>\n> there");
+});
+
+// Just enough DOM for the clipboard and toast fallbacks.
+function fakeDocument(t, { execCommand } = {}) {
+  const appended = [];
+  const element = (tag) => ({
+    tag,
+    style: {},
+    children: [],
+    attributes: {},
+    setAttribute(key, value) { this.attributes[key] = value; },
+    append(...nodes) { this.children.push(...nodes); },
+    select() {},
+    remove() { appended.splice(appended.indexOf(this), 1); },
+  });
+  const doc = {
+    activeElement: { focus() {} },
+    body: { append: (node) => appended.push(node) },
+    createElement: element,
+    ...(execCommand && { execCommand }),
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+  t.after(() => (original ? Object.defineProperty(globalThis, "document", original) : delete globalThis.document));
+  return appended;
+}
+
+test("copying prefers the host, then a copy inside the click, then the clipboard API", async (t) => {
+  const written = [];
+  await writeClipboard({ writeClipboardText: async (text) => written.push(["host", text]) }, "a");
+  const commands = [];
+  const appended = fakeDocument(t, { execCommand: (name) => (commands.push(name), true) });
+  await writeClipboard({}, "b");
+  assert.deepEqual(commands, ["copy"]);
+  assert.equal(appended.length, 0, "the helper textarea is removed");
+  Object.defineProperty(globalThis.navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text) => written.push(["api", text]) },
+  });
+  t.after(() => delete globalThis.navigator.clipboard);
+  globalThis.document.execCommand = () => false;
+  await writeClipboard(undefined, "c");
+  assert.deepEqual(written, [["host", "a"], ["api", "c"]]);
+});
+
+test("a toast uses the host's, else a card in Buzz's toast markup", (t) => {
+  const shown = [];
+  notify({ toast: (options) => shown.push(options) }, "Message copied");
+  assert.deepEqual(shown, [{ message: "Message copied", tone: "success" }]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const appended = fakeDocument(t);
+  notify(undefined, "Couldn’t copy", "error");
+  const card = appended[0].children[0];
+  assert.equal(card.className, "buzz-toast floating-surface");
+  assert.equal(card.attributes.role, "alert");
+  t.mock.timers.tick(6000);
+  assert.equal(appended.length, 0);
+});
+
+test("Buzz's toolbar counts as shown only when it is on screen", (t) => {
+  const frame = (bar) => ({ querySelector: () => bar });
+  const bar = (open, opacity = "0") => ({ matches: () => open, opacity });
+  globalThis.getComputedStyle = (it) => ({ opacity: it.opacity, visibility: "visible", display: "flex" });
+  t.after(() => delete globalThis.getComputedStyle);
+  assert.equal(nativeShown(frame(null)), false);
+  assert.equal(nativeShown(frame(bar(true))), true);
+  assert.equal(nativeShown(frame(bar(false))), false, "a closed floating bar is transparent");
+  assert.equal(nativeShown(frame(bar(false, "1"))), true, "a bar laid out in place shows");
 });
 
 // A wn that answers the session's start-up and chat-list calls and records the rest.

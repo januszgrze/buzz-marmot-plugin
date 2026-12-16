@@ -3,7 +3,7 @@ import { NEW_CHAT, STACK_SECONDS } from "../shared/constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createTimeline(env) {
-  const { ctx, React, h, ui, viewer, pageTarget, Button, Loading, Confirm, subtle, danger } = env;
+  const { ctx, React, h, ui, viewer, pageTarget, Button, Loading, Confirm, subtle, danger, MessageFrame } = env;
 
   // ---- conversation: Buzz's DM / group view ----------------------------------
 
@@ -88,7 +88,7 @@ export function createTimeline(env) {
   const noMedia = () => undefined;
 
   /** Messages.module.css `.feed`, `.edge`, the centered `ol` and `.timelineEnd`. */
-  function Timeline({ rows, profiles, relay, me, menus, loading, empty }) {
+  function Timeline({ rows, profiles, relay, me, actions, loading, empty }) {
     const scroller = React.useRef(null);
     const pinned = React.useRef(true);
     const last = rows.at(-1)?.id;
@@ -144,24 +144,28 @@ export function createTimeline(env) {
             h(
               "li",
               { key: row.id },
-              // No `session` or `scope`: the rows stay read-only, so no reaction,
-              // edit, report or read-state write can reach the Buzz relay. The
-              // plugin's own actions join Buzz's "…" menu as `overflowItems`.
-              h(ui.Message, {
-                row,
-                overflowItems: menus?.get(row.id),
-                profile: profiles.get(row.authorId),
-                participantProfiles: profiles,
-                references: relay,
-                viewer: me,
-                media: relay?.media ?? noMedia,
-                onOpenLink: noLink,
-                retry: undefined,
-                layout: "timeline",
-                day: index === 0 || !sameDay(rows[index - 1].createdAt, row.createdAt),
-                stackPrevious: stacks(rows[index - 1], row),
-                stackNext: stacks(row, rows[index + 1]),
-              }),
+              h(
+                MessageFrame,
+                { actions: actions?.get(row.id)?.props },
+                // No `session` or `scope`: the rows stay read-only, so no reaction,
+                // edit, report or read-state write can reach the Buzz relay. The
+                // plugin's own actions join Buzz's "…" menu as `overflowItems`.
+                h(ui.Message, {
+                  row,
+                  overflowItems: actions?.get(row.id)?.menu,
+                  profile: profiles.get(row.authorId),
+                  participantProfiles: profiles,
+                  references: relay,
+                  viewer: me,
+                  media: relay?.media ?? noMedia,
+                  onOpenLink: noLink,
+                  retry: undefined,
+                  layout: "timeline",
+                  day: index === 0 || !sameDay(rows[index - 1].createdAt, row.createdAt),
+                  stackPrevious: stacks(rows[index - 1], row),
+                  stackNext: stacks(row, rows[index + 1]),
+                }),
+              ),
             ),
           ),
         ),
