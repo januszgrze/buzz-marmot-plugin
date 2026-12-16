@@ -15,11 +15,14 @@ export function createPrefs(env) {
         // The Buzz identities (hex pubkeys) on this device that let their agents in.
         agentsOwners: Array.isArray(saved.agentsOwners) ? saved.agentsOwners.filter((key) => typeof key === "string") : [],
         // Per Buzz identity: which Marmot account in its wn home is its own,
-        // and the account of each of its agents (agent Buzz pubkey -> { id, npub }).
+        // the account of each of its agents (agent Buzz pubkey -> { id, npub }),
+        // and what each of its hidden chats had when hidden.
         accounts: saved.accounts && typeof saved.accounts === "object" ? saved.accounts : {},
+        // Chats closed here: group id -> the activity time they were closed at.
+        closed: saved.closed && typeof saved.closed === "object" ? saved.closed : {},
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [], accounts: {} };
+      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [], accounts: {}, closed: {} };
     }
   };
   const prefs = createStore(readPrefs());
@@ -38,6 +41,12 @@ export function createPrefs(env) {
   const accountsOf = (owner) => prefs.get().accounts[owner] ?? {};
   const setAccounts = (owner, patch) => {
     if (owner) setPref({ accounts: { ...prefs.get().accounts, [owner]: { ...accountsOf(owner), ...patch } } });
+  };
+  /** Closes chat `id` as of activity time `at`; `null` reopens it. */
+  const setClosed = (id, at) => {
+    const { [id]: was, ...rest } = prefs.get().closed;
+    if (at === null && was === undefined) return;
+    setPref({ closed: at === null ? rest : { ...rest, [id]: at } });
   };
   // Chats muted on this device: group id -> until (ms), or 0 for always.
   // wn keeps its own copy; this one lets the plugin's alerts stay quiet.
@@ -65,5 +74,5 @@ export function createPrefs(env) {
       globalThis.localStorage?.setItem(MUTED_KEY, JSON.stringify(next));
     } catch {}
   };
-  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, accountsOf, setAccounts, mutedChats, isMuted, setMuted };
+  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, accountsOf, setAccounts, setClosed, mutedChats, isMuted, setMuted };
 }

@@ -32,8 +32,9 @@ dev/strfry.conf        that relay's config
 - An **Encrypted messages** section in the Buzz sidebar, styled like Direct
   messages: one row per chat with the other members' avatars and names, unread
   chats in bold with a dot, and pending invites marked "Invite". Its **…** menu
-  has Filter (All / Unreads), Sort (Recent / A–Z), **Show untagged chats** and
-  **Copy my Marmot ID**; **+** starts a new chat.
+  has Filter (All / Unreads), Sort (Recent / A–Z), **Show untagged chats**,
+  **Hidden conversations** (while any chat is hidden) and **Copy my Marmot
+  ID**; **+** starts a new chat.
 - **New encrypted chat** works like Buzz's New message: search people by name in
   "To:", or paste a key (`npub1…`, `nostr:npub1…` or 64-character hex). A Buzz
   person's key, or the Marmot ID their Buzz identity published, finds that
@@ -43,10 +44,22 @@ dev/strfry.conf        that relay's config
 - **Conversations** open full width with Buzz's own message rows, Markdown,
   avatars, day dividers and composer. Invites show **Accept** / **Decline**
   (Decline asks first). The header marks the chat **Encrypted**, lists its
-  **Members**, has an ⓘ that explains the experiment, and a chat menu with
-  **Mark as read**, **Mute notifications** (1 hour, 8 hours, 1 day, or until
-  you turn it back on), **Rename…**, **Copy my Marmot ID**, **Archive** and
-  **Leave chat…** (asks first).
+  **Members**, has an ⓘ that explains the experiment, and a "…" menu after
+  Buzz's own conversation menu: **View chat details** (members and
+  community), **Mute** (1 hour, 8 hours, 1 day, or until you turn it back
+  on), **Mark as unread** (from the chat's latest message, the same mark as a
+  message's own **Mark as unread** below) / **Mark as read**, **Copy link** (a
+  `buzz://plugin` link that opens the chat), **Rename…**, **Copy my Marmot
+  ID**, **Close conversation** (out of the sidebar until its next message),
+  **Hide conversation…** (archived in wn: out of the sidebar, quiet, and not
+  counted) and **Leave chat…** (asks first). As with a hidden Buzz
+  conversation, a new message from someone else brings a hidden chat back,
+  unread and notifying as usual (muted chats come back quietly); messages it
+  already had, and your own from another device, don't. Hidden chats are
+  listed under **Hidden conversations** in the Encrypted messages "…" menu,
+  and in search marked Hidden; opening one, there or from a link, shows it
+  again. Chats you left or declined never come back. Close is remembered on
+  this device only.
 - **Message actions**: hovering a message shows Buzz's message toolbar, whose
   "…" menu has **Copy message** (the decrypted text, to this device's
   clipboard), **Mark as unread** (this device only: the chat stays unread from
@@ -78,9 +91,10 @@ All of it uses Buzz's own controls (menus, popovers, dialogs, settings rows,
 avatars, badges, empty and loading states, toasts) so it matches the rest of
 Buzz. On older Buzz builds without some of those, the plugin falls back to its
 previous look, and leaves out what the host can't show: the header's Members
-list and chat menu need `ui.Popover` and `ui.Menu`; notifications, the Dock
-count, search, the quick view and the account entry each need their Buzz
-service.
+button needs `ui.Popover` (View chat details lists members without it), and
+the chat menu draws Buzz's menu markup itself without `ui.Menu`;
+notifications, the Dock count, search, the quick view and the account entry
+each need their Buzz service.
 
 ## Requirements
 
@@ -320,8 +334,7 @@ file readable only by you inside its home, for machines with no keyring;
 - The sidebar section, its menu, the people search popup and avatars imitate
   Buzz's styling with Buzz's global CSS classes and tokens, which stock Buzz
   doesn't promise to keep; a future Buzz release may break the look.
-- Up to 200 recent messages per chat; no rename, leave, archive or member
-  management yet.
+- Up to 200 recent messages per chat; no member management yet.
 - One Marmot account per Buzz identity, created automatically; importing an
   existing key isn't supported.
 - Tested on macOS and on Ubuntu with GNOME Keyring; Windows is untested.

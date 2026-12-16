@@ -1,6 +1,17 @@
 // The Encrypted messages sidebar section: rows, filters, "…" and + actions.
 import { HEX_KEY, NEW_CHAT } from "../shared/constants.js";
+import { isClosed } from "../marmot/rows.js";
 import { openMenu } from "./menu.js";
+
+/** The section menu's Hidden conversations submenu: each opens its chat, which
+ * unhides it. Nothing while no chat is hidden. */
+export function hiddenEntries(chats, open) {
+  if (!chats.length) return [];
+  const items = [...chats]
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .map((chat) => ({ label: chat.title, run: () => open(chat.id) }));
+  return [{ kind: "submenu", label: "Hidden conversations", icon: "eyeOff", items }];
+}
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createSection(env) {
@@ -20,7 +31,12 @@ export function createSection(env) {
       );
       if (!anchor) throw new Error("The menu button is not on screen");
       const { filter, sort, untagged } = prefs.get();
-      const npub = store.get().account?.npub;
+      const state = store.get();
+      const npub = state.account?.npub;
+      const community = activeCommunity();
+      const hidden = state.hidden
+        .filter((chat) => inView(chat, community, untagged))
+        .map((chat) => ({ id: chat.id, title: chatTitle(state, chat, profilesNow()) }));
       closeMenu = openMenu(
         anchor,
         SECTION_TITLE,
@@ -54,6 +70,7 @@ export function createSection(env) {
             checked: untagged,
             change: (checked) => setPref({ untagged: checked }),
           },
+          ...hiddenEntries(hidden, (id) => void ctx.navigation.open(pageTarget({ chat: id }))),
           { kind: "separator" },
           {
             kind: "item",
@@ -79,9 +96,9 @@ export function createSection(env) {
       const profiles = profilesNow();
       const relay = relaySession();
       const ready = state.phase === "ready";
-      const { filter, sort, untagged } = prefs.get();
+      const { filter, sort, untagged, closed } = prefs.get();
       const community = activeCommunity();
-      const key = [state.chats, state.invites, state.members, state.directory, profiles, ready, relay, filter, sort, untagged, community];
+      const key = [state.chats, state.invites, state.members, state.directory, profiles, ready, relay, filter, sort, untagged, closed, community];
       if (key.every((value, index) => value === lastKey[index])) return rows;
       lastKey = key;
       const wanted = [];
@@ -107,7 +124,9 @@ export function createSection(env) {
       const visible = (chat) => inView(chat, community, untagged);
       const invites = state.invites.filter(visible);
       const invited = new Set(state.invites.map((invite) => invite.id));
-      const chats = state.chats.filter((chat) => !chat.pending && !invited.has(chat.id) && visible(chat));
+      const chats = state.chats.filter(
+        (chat) => !chat.pending && !invited.has(chat.id) && visible(chat) && !isClosed(chat, closed),
+      );
       const ordered = (list) =>
         sort === "alpha"
           ? list.sort((a, b) => a.label.localeCompare(b.label))

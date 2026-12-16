@@ -78,7 +78,7 @@ export async function checkSurfaces(peerGroup) {
   if (alertsFor(peerGroup).length !== muted) throw new Error("a muted chat still notified");
   if (dock.count(() => true) !== quiet) throw new Error("a muted chat still counts on the Dock");
   openRow(peerGroup);
-  await choose("Unmute notifications");
+  await choose("Unmute");
   await waitFor("the unmute toast", () => toasts.some((t) => /^Unmuted/.test(t.message)), 30_000);
   log("muted from the header menu: no notification, no Dock count; unmuted again");
   if (byText("button", "Leave")) throw new Error("a confirm dialog stayed open");

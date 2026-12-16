@@ -197,6 +197,14 @@ export function createUi(env) {
     return h(Button, { variant: "ghost", "aria-label": label, title: label, onClick, children: icon, ...rest });
   }
 
+  /** The host Button as a header IconButton draws it: older hosts don't offer
+   * IconButton, so its data-icon-* attributes are set on the button. */
+  const toolbarLook = (button) => {
+    button?.setAttribute("data-icon-variant", "ghost");
+    button?.setAttribute("data-icon-size", "toolbar");
+    button?.setAttribute("data-icon-shape", "control");
+  };
+
   const toast = (message, tone = "success") => notify(kit(), message, tone);
 
   function Button({ variant = "subtle", loading, ...props }) {
@@ -260,5 +268,5 @@ export function createUi(env) {
       );
     return h(Loading, { label: state.step || "Loading…", style: { padding: "var(--space-8) var(--space-4)" } });
   }
-  return { Svg, LockIcon, PlusIcon, DotsIcon, ChatIcon, Avatar, AvatarStack, EmptyState, Loading, Badge, CountBadge, IconButton, toast, Button, subtle, danger, warning, pageStyle, feedbackStyle, rootStyle, columnStyle, Status };
+  return { Svg, LockIcon, PlusIcon, DotsIcon, ChatIcon, Avatar, AvatarStack, EmptyState, Loading, Badge, CountBadge, IconButton, toolbarLook, toast, Button, subtle, danger, warning, pageStyle, feedbackStyle, rootStyle, columnStyle, Status };
 }

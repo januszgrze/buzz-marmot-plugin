@@ -1,4 +1,5 @@
-// The Encrypted messages "…" menu, drawn in plain DOM with Buzz's global menu classes.
+// The plugin's "…" menus, drawn in plain DOM with Buzz's global menu classes:
+// the Encrypted messages section's, and a chat header's on hosts without `ui.Menu`.
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
 // Tabler paths of the icons Buzz's DM menu uses; `fill` marks a solid shape.
@@ -23,6 +24,28 @@ export const MENU_GLYPHS = {
     "M6.5 7.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0",
     "M3 6v5.172a2 2 0 0 0 .586 1.414l7.71 7.71a2.41 2.41 0 0 0 3.408 0l5.592 -5.592a2.41 2.41 0 0 0 0 -3.408l-7.71 -7.71a2 2 0 0 0 -1.414 -.586h-5.172a3 3 0 0 0 -3 3z",
   ],
+  info: ["M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M12 9h.01", "M11 12h1v4h1"],
+  bell: ["M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6", "M9 17v1a3 3 0 0 0 6 0v-1"],
+  bellOff: [
+    "M9.346 5.353c.21 -.129 .428 -.246 .654 -.353a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3m-1 3h-13a4 4 0 0 0 2 -3v-3a6.996 6.996 0 0 1 1.273 -3.707",
+    "M9 17v1a3 3 0 0 0 6 0v-1",
+    "M3 3l18 18",
+  ],
+  mail: ["M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10z", "M3 7l9 6l9 -6"],
+  mailOpened: ["M3 9l9 6l9 -6l-9 -6l-9 6", "M21 9v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10", "M3 19l6 -6", "M15 13l6 6"],
+  link: [
+    "M9 15l6 -6",
+    "M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464",
+    "M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463",
+  ],
+  pencil: ["M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4", "M13.5 6.5l4 4"],
+  x: ["M18 6l-12 12", "M6 6l12 12"],
+  eyeOff: [
+    "M10.585 10.587a2 2 0 0 0 2.829 2.828",
+    "M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87",
+    "M3 3l18 18",
+  ],
+  logout: ["M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2", "M9 12h12l-3 -3", "M18 15l3 -3"],
   next: ["M9 6l6 6l-6 6"],
   check: ["M5 12l5 5l10 -10"],
 };
@@ -57,8 +80,9 @@ export function glyph(doc, name, size) {
 /**
  * Opens a menu under `anchor` and returns its close function. Entries:
  * `{ kind: "choices", label, icon, value, choices: [{ value, label, icon }], change }`
- * (a submenu of radio items), `{ kind: "check", label, icon, checked, change }`,
- * `{ kind: "item", label, icon, disabled?, run }` and `{ kind: "separator" }`.
+ * (a submenu of radio items), `{ kind: "submenu", label, icon, items: [{ label, run }] }`,
+ * `{ kind: "check", label, icon, checked, change }`,
+ * `{ kind: "item", label, icon, disabled?, tone?, run }` and `{ kind: "separator" }`.
  */
 export function openMenu(anchor, title, entries, onClosed) {
   const doc = anchor.ownerDocument;
@@ -116,11 +140,12 @@ export function openMenu(anchor, title, entries, onClosed) {
     return entry;
   };
 
-  const item = (into, { role = "menuitem", icon, text, disabled, checked, trailing }) => {
+  const item = (into, { role = "menuitem", icon, text, disabled, checked, trailing, tone }) => {
     const el = doc.createElement("div");
     el.className = "buzz-menu-item";
     el.setAttribute("role", role);
     el.tabIndex = -1;
+    if (tone) el.setAttribute("data-tone", tone);
     if (disabled) {
       el.setAttribute("data-disabled", "");
       el.setAttribute("aria-disabled", "true");
@@ -142,7 +167,8 @@ export function openMenu(anchor, title, entries, onClosed) {
       indicator.append(glyph(doc, "check", 16));
       el.append(choice, indicator);
     } else {
-      el.append(iconEl, text);
+      if (icon) el.append(iconEl);
+      el.append(text);
       if (trailing) el.append(trailing);
     }
     el.addEventListener("pointermove", () => {
@@ -168,7 +194,14 @@ export function openMenu(anchor, title, entries, onClosed) {
       trigger.setAttribute("data-popup-open", "");
       trigger.setAttribute("aria-expanded", "true");
       const submenu = layer("right", trigger.getBoundingClientRect(), `${entry.label} ${title}`, (into) => {
-        for (const choice of entry.choices) {
+        for (const action of entry.items ?? []) {
+          const el = item(into, { text: action.label });
+          el.addEventListener("click", () => {
+            close(true);
+            action.run();
+          });
+        }
+        for (const choice of entry.choices ?? []) {
           const el = item(into, { role: "menuitemradio", icon: choice.icon, text: choice.label, checked: choice.value === entry.value });
           el.addEventListener("click", () => {
             entry.change(choice.value);
@@ -257,7 +290,7 @@ export function openMenu(anchor, title, entries, onClosed) {
         into.popup.append(line);
         continue;
       }
-      if (entry.kind === "choices") {
+      if (entry.kind === "choices" || entry.kind === "submenu") {
         const arrow = doc.createElement("span");
         arrow.className = "buzz-menu-submenu-arrow";
         arrow.append(glyph(doc, "next", 14));
@@ -277,7 +310,7 @@ export function openMenu(anchor, title, entries, onClosed) {
         });
         continue;
       }
-      const el = item(into, { icon: entry.icon, text: entry.label, disabled: entry.disabled });
+      const el = item(into, { icon: entry.icon, text: entry.label, disabled: entry.disabled, tone: entry.tone });
       el.addEventListener("pointerenter", () => closeSub(false));
       el.addEventListener("click", () => {
         if (entry.disabled) return;

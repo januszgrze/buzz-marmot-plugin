@@ -9,7 +9,7 @@ const lockSvg =
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createPage(env) {
-  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, useStore, useRelaySession, EmptyState, CountBadge, rootStyle, Status, NewChat, Conversation, entries, subscribeEntries, unreadCount } = env;
+  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, setClosed, useStore, useRelaySession, EmptyState, CountBadge, rootStyle, Status, NewChat, Conversation, entries, subscribeEntries, unreadCount } = env;
 
   function MarmotPage({ navigation }) {
     const state = useStore();
@@ -24,9 +24,18 @@ export function createPage(env) {
         state.invites.find((c) => c.id === routeChat))
       : null;
     const hidden = !!chat && !inView(chat, community, untagged);
+    // Hidden with Hide conversation: opening it unhides it, as Buzz does.
+    const unhide = !chat && !!routeChat && state.hidden.some((c) => c.id === routeChat);
+    const [unhideError, setUnhideError] = React.useState(null);
     React.useEffect(() => {
-      if (routeChat && !hidden) void env.session?.openChat(routeChat);
-      else env.session?.closeChat();
+      setUnhideError(null);
+      if (unhide) void env.session?.unhide(routeChat).then(setUnhideError);
+    }, [unhide, routeChat]);
+    React.useEffect(() => {
+      if (routeChat && !hidden) {
+        setClosed(routeChat, null);
+        void env.session?.openChat(routeChat);
+      } else env.session?.closeChat();
     }, [routeChat, navigation?.entryId, state.phase, hidden]);
     // Leaving the page stops reading the chat; returning to the window reads it.
     React.useEffect(() => () => env.session?.closeChat(), []);
@@ -51,7 +60,9 @@ export function createPage(env) {
                 : "It has no community tag. Turn on Show untagged chats in the Encrypted messages menu to open it.",
             })
         : routeChat
-          ? h(Status, { state: { ...state, step: "Opening the chat…" } })
+          ? unhideError
+            ? h(EmptyState, { title: "This hidden chat couldn't be shown again.", description: unhideError })
+            : h(Status, { state: { ...state, step: "Opening the chat…" } })
           : h(NewChat, { state, relay });
     }
     return h("div", { style: rootStyle }, content);

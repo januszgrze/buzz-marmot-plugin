@@ -3,7 +3,7 @@ import { PLUGIN_REPO_URL } from "../shared/constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createHeader(env) {
-  const { React, h, ui, kit, Svg, AvatarStack, Badge, Button, subtle } = env;
+  const { React, h, ui, kit, Svg, AvatarStack, Badge, Button, toolbarLook, subtle } = env;
 
   /** ChannelHeaderIdentity: member avatars, then the name. */
   function Identity({ title, people }) {
@@ -58,7 +58,7 @@ export function createHeader(env) {
   const INFO_LINES = [
     "These chats are end-to-end encrypted with Marmot (MLS over Nostr), using MDK. Messages travel through Marmot relays, not the Buzz relay.",
     "It’s experimental: expect rough edges, and don’t rely on it for anything critical yet.",
-    "Please don’t use Forward on encrypted messages. It sends them again as plain text.",
+    "Forward sends a message only to another encrypted chat, never to a Buzz channel.",
   ];
 
   function Contribute({ relay }) {
@@ -94,9 +94,8 @@ export function createHeader(env) {
   }
 
   /**
-   * Older hosts without `ui.Popover`: the host Button as DM header IconButtons render it (ghost,
-   * toolbar size; IconButton is not offered to plugins, so its data-icon-*
-   * attributes are added here), opening a popover in Buzz's popover markup.
+   * Older hosts without `ui.Popover`: the host Button in `toolbarLook`, opening
+   * a popover in Buzz's popover markup.
    */
   function FallbackInfoButton({ relay }) {
     const [open, setOpen] = React.useState(false);
@@ -118,9 +117,7 @@ export function createHeader(env) {
     React.useLayoutEffect(() => {
       const control = button();
       if (!control) return;
-      control.setAttribute("data-icon-variant", "ghost");
-      control.setAttribute("data-icon-size", "toolbar");
-      control.setAttribute("data-icon-shape", "control");
+      toolbarLook(control);
       control.setAttribute("aria-haspopup", "dialog");
       control.setAttribute("aria-expanded", String(open && !closing));
     });
