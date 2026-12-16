@@ -4,6 +4,7 @@
 // that never used them is not woken. The wake names the chat, never its text.
 import { HEX_KEY, WAKE_POLL_MS } from "../shared/constants.js";
 import { iso } from "../shared/format.js";
+import { newMessageWake } from "./activity.js";
 
 // How far back a check looks for a message it has not woken the agent for.
 const RECENT = 30;
@@ -152,12 +153,7 @@ export function createAgentWakes(env) {
       const news = others.some((m) => !isAgent(m.from));
       if (
         news &&
-        !(await wake(
-          owner,
-          agent,
-          `New message in your encrypted (Marmot) chat, chat_id ${chat.id}. Read it with marmot_chat_read and, if it calls for an answer, answer in that chat with marmot_chat_send. Keep its text out of this conversation.`,
-          { chat_id: chat.id },
-        ))
+        !(await wake(owner, agent, newMessageWake(chat.id), { chat_id: chat.id }))
       ) {
         decide("not woken (see last_wake), tried again next check");
         continue;

@@ -238,6 +238,13 @@ it shows when the plugin last checked, why it skipped the agent, what it
 decided for each chat (baseline, nothing new, only agents' messages, hourly
 limit, woken) and how the last wake went (delivered, or dropped and why).
 
+While one of your agents on this device works on an encrypted chat, that
+chat shows "<agent> is working" above the composer, as Buzz does for its own
+conversations: from a wake for the chat, or from the agent reading it with
+`marmot_chat_read`, until it answers with `marmot_chat_send` or its turn ends.
+Only you see it, on this device: nothing about it is sent to the chat, so the
+other members see no typing or activity from you or your agents.
+
 **Every agent has its own Marmot account.** With the setting on, each agent
 you own that runs on this device gets a Marmot account in your wn home, next
 to yours, with its own key in the same keychain: existing agents when you turn

@@ -13,6 +13,7 @@
 // home (src/agents/accounts.js).
 import { INITIAL } from "./marmot/session.js";
 import { createAgentAccounts } from "./agents/accounts.js";
+import { createAgentActivity } from "./agents/activity.js";
 import { createAgentTools } from "./agents/tools.js";
 import { createAgentWakes } from "./agents/wakes.js";
 import { createBinding } from "./binding/directory.js";
@@ -34,6 +35,7 @@ import { createSettings } from "./settings/settings.js";
 import { createStore } from "./shared/store.js";
 import { createTimeline } from "./conversation/timeline.js";
 import { createToField } from "./new-chat/to-field.js";
+import { createWorking } from "./conversation/working.js";
 import { createChatActions } from "./conversation/chat-actions.js";
 import { createEntries } from "./surfaces/entries.js";
 import { createAlerts } from "./surfaces/alerts.js";
@@ -77,6 +79,8 @@ export function apply(ctx) {
     createToField,
     createNewChat,
     createTimeline,
+    createAgentActivity,
+    createWorking,
     createHeader,
     createConversation,
     createPage,

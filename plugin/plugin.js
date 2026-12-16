@@ -717,6 +717,60 @@ function createAgentAccounts(env) {
   return { ensureAgentAccount };
 }
 
+// src/agents/activity.js
+var WAKE = /^New message in your encrypted \(Marmot\) chat, chat_id ([0-9a-f]+)\./;
+var newMessageWake = (chat) => `New message in your encrypted (Marmot) chat, chat_id ${chat}. Read it with marmot_chat_read and, if it calls for an answer, answer in that chat with marmot_chat_send. Keep its text out of this conversation.`;
+var wokenFor = (text) => typeof text === "string" ? WAKE.exec(text)?.[1] : void 0;
+var unsettled = (row) => row?.state === "waiting" || row?.state === "working";
+function workingIn(chat, rows, seen) {
+  const agents = [];
+  for (const row of rows ?? []) {
+    if (!unsettled(row) || agents.includes(row.agent)) continue;
+    const mark = seen.get(`${row.agent}:${chat}`);
+    const woken = wokenFor(row.requestText) === chat ? row.startedAt : -Infinity;
+    const read = mark?.channel === row.channelId && mark.at >= row.startedAt ? mark.at : -Infinity;
+    const since = Math.max(woken, read);
+    if (since > -Infinity && !(mark?.sent >= since)) agents.push(row.agent);
+  }
+  return agents;
+}
+function createAgentActivity(env) {
+  const { React } = env;
+  const seen = /* @__PURE__ */ new Map();
+  const listeners = /* @__PURE__ */ new Set();
+  const subscribe = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const mark = (agent, chat, patch) => {
+    const key = `${agent}:${chat}`;
+    seen.set(key, { ...seen.get(key), ...patch });
+    for (const listener of listeners) listener();
+  };
+  const agentActivity = {
+    /** The agent read `chat` from Buzz conversation `channel`. */
+    read: (agent, chat, channel) => typeof channel === "string" && mark(agent, chat, { channel, at: Date.now() }),
+    /** The agent answered `chat`. */
+    sent: (agent, chat) => mark(agent, chat, { sent: Date.now() })
+  };
+  function useWorkingAgents(relay, chat) {
+    const activity = relay?.agentActivity;
+    const watch = React.useCallback(
+      (listener) => {
+        const stops = [subscribe(listener), activity?.subscribe?.(listener)];
+        return () => stops.forEach((stop) => stop?.());
+      },
+      [activity]
+    );
+    const key = React.useSyncExternalStore(watch, () => {
+      if (typeof activity?.snapshot !== "function") return "";
+      return workingIn(chat, activity.snapshot()?.local, seen).join(":");
+    });
+    return React.useMemo(() => key ? key.split(":") : [], [key]);
+  }
+  return { agentActivity, useWorkingAgents };
+}
+
 // src/agents/tools.js
 var MAX_READ = 200;
 var MAX_TEXT_BYTES = 32 * 1024;
@@ -834,6 +888,7 @@ function createAgentTools(env) {
       const read = await as.read(id, limit);
       if (read.error) throw new Error(read.error);
       env.agentWakes?.read(client.pubkey, id, read.messages.at(-1)?.id);
+      env.agentActivity?.read(client.pubkey, id, context?.channel);
       const state = store.get();
       return reply({
         chat_id: id,
@@ -867,6 +922,7 @@ function createAgentTools(env) {
       if (client?.signal?.aborted) throw new Error("cancelled");
       const sent = await as.send(id, text);
       if (sent.error) throw new Error(sent.error);
+      env.agentActivity?.sent(client.pubkey, id);
       return reply({ sent: true, chat_id: id });
     }
   });
@@ -991,12 +1047,7 @@ function createAgentWakes(env) {
       }
       if (others.some((m) => !isAgent(m.from))) await loadDirectory();
       const news = others.some((m) => !isAgent(m.from));
-      if (news && !await wake(
-        owner,
-        agent,
-        `New message in your encrypted (Marmot) chat, chat_id ${chat.id}. Read it with marmot_chat_read and, if it calls for an answer, answer in that chat with marmot_chat_send. Keep its text out of this conversation.`,
-        { chat_id: chat.id }
-      )) {
+      if (news && !await wake(owner, agent, newMessageWake(chat.id), { chat_id: chat.id })) {
         decide("not woken (see last_wake), tried again next check");
         continue;
       }
@@ -1441,7 +1492,7 @@ function createCommunity(env) {
 
 // src/conversation/conversation.js
 function createConversation(env) {
-  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu } = env;
+  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu, Working, useWorkingAgents } = env;
   function Conversation({ state, chat, relay }) {
     const messages = state.messages[chat.id];
     const me = viewer();
@@ -1461,8 +1512,9 @@ function createConversation(env) {
       [messages, chat.id, me, state.directory]
     );
     const memberKeys = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
+    const working = useWorkingAgents(relay, chat.id);
     const profiles = useProfiles(relay, [
-      .../* @__PURE__ */ new Set([...rows.map((row) => row.authorId), ...memberKeys, ...me ? [me] : []])
+      .../* @__PURE__ */ new Set([...rows.map((row) => row.authorId), ...memberKeys, ...working, ...me ? [me] : []])
     ]);
     const title = chatTitle(state, chat, profiles);
     const people = [...memberKeys, ...me ? [me] : []].map((pubkey) => ({
@@ -1503,6 +1555,7 @@ function createConversation(env) {
         }),
         state.notice && h("p", { className: "text-body-sm", style: { ...feedbackStyle, ...warning } }, state.notice),
         error && h("p", { role: "alert", className: "text-body-sm", style: { ...feedbackStyle, ...danger } }, error),
+        h(Working, { names: working.map((pubkey) => personName(profiles, pubkey)) }),
         invited ? h(Invite, { chat }) : relay && messages !== void 0 && h(ui.Composer, {
           session: relay,
           scope: relay.scope,
@@ -3259,6 +3312,82 @@ function createToField(env) {
   return { ToField };
 }
 
+// src/conversation/working.js
+function createWorking(env) {
+  const { h } = env;
+  const workingText = (names) => names.length ? `${names.join(", ")}${names.length === 1 ? " is working" : " are working"}` : "";
+  const still = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const pulses = [0, 1, 2].map((index) => (node) => {
+    if (!node || still() || typeof node.animate !== "function") return;
+    node.animate([{ opacity: 1 }, { opacity: 0.35 }, { opacity: 1 }], {
+      duration: 1400,
+      delay: index * 200,
+      easing: "ease-in-out",
+      iterations: Infinity
+    });
+  });
+  const dot = {
+    width: "var(--space-1)",
+    height: "var(--space-1)",
+    borderRadius: "50%",
+    background: "currentColor"
+  };
+  function Working({ names }) {
+    const text = workingText(names);
+    return h(
+      "div",
+      { style: { position: "relative", height: 0 } },
+      // Mounted before the first change, so the change is announced.
+      h("span", { className: "sr-only", role: "status", "aria-label": "Conversation activity" }, text),
+      text && h(
+        "div",
+        {
+          "aria-hidden": true,
+          "data-conversation-activity": "",
+          style: {
+            position: "absolute",
+            insetBlockEnd: "var(--space-half)",
+            insetInline: "var(--space-4)",
+            inlineSize: "min(calc(100% - 2 * var(--space-4)), var(--buzz-message-width, 52rem))",
+            marginInline: "auto",
+            zIndex: 1,
+            display: "flex",
+            pointerEvents: "none",
+            color: "var(--text-subtle)"
+          }
+        },
+        h(
+          "span",
+          {
+            className: "text-caption",
+            style: {
+              display: "flex",
+              alignItems: "center",
+              gap: "var(--space-2)",
+              minWidth: 0,
+              maxWidth: "50%",
+              padding: "var(--space-1) var(--space-2)",
+              background: "var(--surface-panel)",
+              borderRadius: "var(--radius-control)"
+            }
+          },
+          h(
+            "span",
+            { style: { display: "flex", flexShrink: 0, alignItems: "center", gap: "var(--space-half)" } },
+            pulses.map((ref, index) => h("span", { key: index, ref, style: dot }))
+          ),
+          h(
+            "span",
+            { style: { minWidth: 0, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" } },
+            text
+          )
+        )
+      )
+    );
+  }
+  return { Working, workingText };
+}
+
 // src/conversation/chat-actions.js
 var MUTES = [
   { label: "For 1 hour", duration: "1h", ms: 36e5 },
@@ -4062,6 +4191,8 @@ function apply(ctx) {
     createToField,
     createNewChat,
     createTimeline,
+    createAgentActivity,
+    createWorking,
     createHeader,
     createConversation,
     createPage,

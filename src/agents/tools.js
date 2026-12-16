@@ -143,6 +143,7 @@ export function createAgentTools(env) {
       const read = await as.read(id, limit);
       if (read.error) throw new Error(read.error);
       env.agentWakes?.read(client.pubkey, id, read.messages.at(-1)?.id);
+      env.agentActivity?.read(client.pubkey, id, context?.channel);
       const state = store.get();
       return reply({
         chat_id: id,
@@ -178,6 +179,7 @@ export function createAgentTools(env) {
       if (client?.signal?.aborted) throw new Error("cancelled");
       const sent = await as.send(id, text);
       if (sent.error) throw new Error(sent.error);
+      env.agentActivity?.sent(client.pubkey, id);
       return reply({ sent: true, chat_id: id });
     },
   });
