@@ -344,7 +344,15 @@ export function createSession(host, home, store, hooks) {
       if (store.get().selected === groupId) set({ selected: null });
     });
   const archive = (groupId) => leaveOrArchive(["chats", "archive", groupId], groupId);
-  const leave = (groupId) => leaveOrArchive(["groups", "leave", groupId], groupId);
+  // A leave can stay unsettled until an admin commits it, so the chat is
+  // archived too, as `groups decline` does, to drop it from the list now.
+  const leave = (groupId) =>
+    leaveOrArchive(["groups", "leave", groupId], groupId).then(async (problem) => {
+      if (problem) return problem;
+      await wn.run(as("chats", "archive", groupId));
+      await refresh();
+      return null;
+    });
 
   /** Creates a group with `members` (npubs), tagged with `community`, and
    * reports who was not invited. */

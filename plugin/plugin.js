@@ -490,7 +490,12 @@ function createSession(host, home, store, hooks) {
     if (store.get().selected === groupId) set({ selected: null });
   });
   const archive = (groupId) => leaveOrArchive(["chats", "archive", groupId], groupId);
-  const leave = (groupId) => leaveOrArchive(["groups", "leave", groupId], groupId);
+  const leave = (groupId) => leaveOrArchive(["groups", "leave", groupId], groupId).then(async (problem) => {
+    if (problem) return problem;
+    await wn.run(as("chats", "archive", groupId));
+    await refresh();
+    return null;
+  });
   async function createChat(name, members, community) {
     const created = await wn.run(
       as(
@@ -2789,7 +2794,10 @@ function createChatActions(env) {
           title: `Leave ${title}?`,
           description: "You stop getting its messages, and someone has to invite you again.",
           action: "Leave",
-          run: away((it) => it.leave(chat.id))
+          run: away(async (it) => {
+            const problem = await it.leave(chat.id);
+            return problem?.includes("admin_policy") ? "You're this chat's only admin, so you can't leave it yet." : problem;
+          })
         })
       }
     ].filter(Boolean);

@@ -221,7 +221,12 @@ export function createChatActions(env) {
                 title: `Leave ${title}?`,
                 description: "You stop getting its messages, and someone has to invite you again.",
                 action: "Leave",
-                run: away((it) => it.leave(chat.id)),
+                run: away(async (it) => {
+                  const problem = await it.leave(chat.id);
+                  return problem?.includes("admin_policy")
+                    ? "You're this chat's only admin, so you can't leave it yet."
+                    : problem;
+                }),
               }),
           },
     ].filter(Boolean);
