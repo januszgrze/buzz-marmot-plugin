@@ -37,6 +37,8 @@ export const CHAT_KIND = 9;
 // Buzz's signer accepts plugin app data.
 export const BINDING_KIND = 30315;
 export const BINDING_D = "marmot.chats:binding";
+// One event per owner: the Marmot accounts of the agents they run.
+export const AGENTS_D = "marmot.chats:agents";
 export const DIRECTORY_LIMIT = 500;
 // A chat's Buzz community rides in its MLS group description (encrypted group
 // data, so invitees see it and Marmot relays do not), as one line:

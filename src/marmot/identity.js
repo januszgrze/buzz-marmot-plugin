@@ -4,7 +4,7 @@ import { INITIAL, createSession } from "./session.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createIdentity(env) {
-  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory } = env;
+  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory, boundAccount, accountsOf, setAccounts } = env;
   let session = null;
   let sessionHome = null;
   Object.defineProperty(env, "session", { get: () => session, enumerable: true });
@@ -17,7 +17,12 @@ export function createIdentity(env) {
     sessionHome = home;
     resetBinding();
     store.set({ ...INITIAL, selected: store.get().selected });
+    const me = viewer();
     session = createSession(ctx.host, home, store, {
+      owner: () => accountsOf(me).owner,
+      agentAccounts: () => Object.values(accountsOf(me).agents ?? {}).map((found) => found.id),
+      bound: () => boundAccount(me),
+      account: (id) => setAccounts(me, { owner: id }),
       ready() {
         void ensureBinding();
         void loadDirectory();

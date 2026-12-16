@@ -50,7 +50,7 @@ try {
 
     const peerGroup = await checkTaggedInvite(bound);
     await checkConversation(peerGroup);
-    await checkAgentTools(peerGroup);
+    await checkAgentTools(peerGroup, bound);
     await checkSurfaces(peerGroup);
 
     log("New encrypted chat from the Encrypted section's action");

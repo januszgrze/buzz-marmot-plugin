@@ -9,7 +9,10 @@
 // and tokens where stock offers no component. Each identity publishes its
 // Marmot key as an addressable kind 30315 event (d = `marmot.chats:binding`),
 // signed by its Buzz key, so others can invite it by picking the Buzz person.
+// Each agent the identity owns gets a Marmot account of its own in the same
+// home (src/agents/accounts.js).
 import { INITIAL } from "./marmot/session.js";
+import { createAgentAccounts } from "./agents/accounts.js";
 import { createAgentTools } from "./agents/tools.js";
 import { createBinding } from "./binding/directory.js";
 import { createCard } from "./settings/card.js";
@@ -83,6 +86,7 @@ export function apply(ctx) {
     createAlerts,
     createJump,
     createAccount,
+    createAgentAccounts,
     createAgentTools,
   ])
     Object.assign(env, create(env));

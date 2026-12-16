@@ -57,23 +57,49 @@ export function createSession(host, home, store, hooks) {
     set({ phase: "failed", error, step: step ?? store.get().step });
   }
 
-  async function findAccount() {
+  async function localAccounts() {
     const listed = await wn.run(["accounts", "list"]);
     if (!listed.ok) return listed;
-    const found = listed.result.accounts.find((a) => a.local_signing);
+    return { ok: true, result: listed.result.accounts.filter((a) => a.local_signing) };
+  }
+
+  /** This identity's own account. Its agents' accounts share the home, so
+   * with more than one the plugin's record, then the published binding, says
+   * which; null when there is none yet. */
+  async function findAccount() {
+    const listed = await localAccounts();
+    if (!listed.ok) return listed;
+    const local = listed.result;
+    const saved = hooks.owner?.();
+    const agents = new Set(hooks.agentAccounts?.() ?? []);
+    const mine = local.filter((a) => !agents.has(a.account_id));
+    let found = local.find((a) => a.account_id === saved) ?? (mine.length === 1 ? mine[0] : null);
+    if (!found && mine.length) {
+      const bound = await hooks.bound?.();
+      found = mine.find((a) => a.account_id === bound) ?? null;
+      if (!found)
+        return failure(
+          "account_unknown",
+          "This Buzz identity's wn home holds more than one Marmot account and none is recorded as yours",
+        );
+    }
     return { ok: true, result: found ?? null };
   }
 
+  /** Creates one more local account, leaving the others alone. */
   async function createAccount() {
+    const before = await localAccounts();
+    if (!before.ok) return before;
+    const kept = new Set(before.result.map((a) => a.account_id));
     let last = null;
     for (let attempt = 0; attempt < CREATE_ATTEMPTS; attempt++) {
       const created = await wn.run(["create-identity"]);
       if (created.ok && created.result.relay_lists?.complete) return created;
       last = created;
       // A half-made new account cannot be repaired by the CLI; remove it.
-      const leftover = await findAccount();
-      if (leftover.ok && leftover.result)
-        await wn.run(["logout", leftover.result.account_id]);
+      const after = await localAccounts();
+      for (const leftover of after.ok ? after.result : [])
+        if (!kept.has(leftover.account_id)) await wn.run(["logout", leftover.account_id]);
       await sleep(RELAY_SETTLE_MS);
     }
     return last.ok
@@ -135,6 +161,7 @@ export function createSession(host, home, store, hooks) {
       summary.account_id,
     ]);
     if (stopped) return;
+    hooks.account?.(summary.account_id);
     set({
       phase: "ready",
       step: "",
@@ -227,20 +254,6 @@ export function createSession(host, home, store, hooks) {
       .filter((member) => !member.local && HEX_KEY.test(member.member_id ?? ""))
       .map((member) => member.member_id);
     set((s) => ({ members: { ...s.members, [groupId]: others } }));
-  }
-
-  /** The latest `limit` chat messages, oldest first, without touching the
-   * open chat's rows or its read marker. */
-  async function readMessages(groupId, limit) {
-    // wn's limit counts reactions and other kinds too, so take a full page.
-    const listed = await wn.run(as("messages", "list", groupId, "--limit", HISTORY_LIMIT));
-    if (!listed.ok) return { error: errorText(listed.error) };
-    return {
-      messages: listed.result.messages
-        .filter((m) => m.kind === CHAT_KIND)
-        .slice(-limit)
-        .map(messageRow),
-    };
   }
 
   function appendMessage(groupId, message) {
@@ -414,6 +427,62 @@ export function createSession(host, home, store, hooks) {
     return { groupId, warning };
   }
 
+  /** A new Marmot account for one of this identity's agents, in this home
+   * and daemon, with its own key in the same keychain. */
+  async function createAgentAccount(name) {
+    if (!account() || stopped) return { error: "Marmot is not ready yet." };
+    const created = await createAccount();
+    if (!created.ok) return { error: errorText(created.error) };
+    const id = created.result.account_id;
+    if (name) await wn.run(["--account", id, "profile", "update", "--name", name, "--display-name", name]);
+    return { id, npub: created.result.npub };
+  }
+
+  /** Whether `id` is still a local account here; null when that can't be read. */
+  async function hasAccount(id) {
+    const listed = await localAccounts();
+    return listed.ok ? listed.result.some((a) => a.account_id === id) : null;
+  }
+
+  /** Chat actions as an agent's account `id`; nothing here touches the
+   * owner's chats or the plugin's store. */
+  function agent(id) {
+    const me = (...args) => ["--account", id, ...args];
+    const result = async (args, pick) => {
+      if (stopped) return { error: "Marmot is not ready yet." };
+      const done = await wn.run(me(...args));
+      return done.ok ? pick(done.result) : { error: errorText(done.error) };
+    };
+    return {
+      async chats() {
+        await wn.run(me("sync"));
+        const [chats, invites] = await Promise.all([
+          result(["chats", "list"], (r) => ({ rows: r.chats.map(chatRow) })),
+          result(["groups", "invites"], (r) => ({ rows: r.invites.map(chatRow) })),
+        ]);
+        if (chats.error || invites.error) return { error: chats.error ?? invites.error };
+        const invited = new Set(invites.rows.map((invite) => invite.id));
+        return { chats: chats.rows.filter((chat) => !invited.has(chat.id)), invites: invites.rows };
+      },
+      members: (groupId) =>
+        result(["groups", "members", groupId], (r) => ({
+          members: (r.members ?? [])
+            .filter((member) => !member.local && HEX_KEY.test(member.member_id ?? ""))
+            .map((member) => member.member_id),
+        })),
+      accept: (groupId) => result(["groups", "accept", groupId], () => ({})),
+      read: (groupId, limit) =>
+        // wn's limit counts reactions and other kinds too, so take a full page.
+        result(["messages", "list", groupId, "--limit", HISTORY_LIMIT], (r) => ({
+          messages: r.messages
+            .filter((m) => m.kind === CHAT_KIND)
+            .slice(-limit)
+            .map(messageRow),
+        })),
+      send: (groupId, text) => result(["messages", "send", "--group", groupId, text], () => ({})),
+    };
+  }
+
   function stop() {
     stopped = true;
     clearInterval(poll);
@@ -433,7 +502,9 @@ export function createSession(host, home, store, hooks) {
     markRead,
     viewing,
     send,
-    readMessages,
+    createAgentAccount,
+    hasAccount,
+    agent,
     accept,
     decline,
     createChat,

@@ -51,6 +51,7 @@ var HISTORY_LIMIT = "200";
 var CHAT_KIND = 9;
 var BINDING_KIND = 30315;
 var BINDING_D = "marmot.chats:binding";
+var AGENTS_D = "marmot.chats:agents";
 var DIRECTORY_LIMIT = 500;
 var COMMUNITY_TAG = "buzz-community/v1";
 var COMMUNITY_LINE = /^buzz-community\/v1 (wss?:\/\/\S+)$/m;
@@ -247,21 +248,42 @@ function createSession(host, home, store, hooks) {
     if (stopped) return;
     set({ phase: "failed", error, step: step ?? store.get().step });
   }
-  async function findAccount() {
+  async function localAccounts() {
     const listed = await wn.run(["accounts", "list"]);
     if (!listed.ok) return listed;
-    const found = listed.result.accounts.find((a) => a.local_signing);
+    return { ok: true, result: listed.result.accounts.filter((a) => a.local_signing) };
+  }
+  async function findAccount() {
+    const listed = await localAccounts();
+    if (!listed.ok) return listed;
+    const local = listed.result;
+    const saved = hooks.owner?.();
+    const agents = new Set(hooks.agentAccounts?.() ?? []);
+    const mine = local.filter((a) => !agents.has(a.account_id));
+    let found = local.find((a) => a.account_id === saved) ?? (mine.length === 1 ? mine[0] : null);
+    if (!found && mine.length) {
+      const bound = await hooks.bound?.();
+      found = mine.find((a) => a.account_id === bound) ?? null;
+      if (!found)
+        return failure(
+          "account_unknown",
+          "This Buzz identity's wn home holds more than one Marmot account and none is recorded as yours"
+        );
+    }
     return { ok: true, result: found ?? null };
   }
   async function createAccount2() {
+    const before = await localAccounts();
+    if (!before.ok) return before;
+    const kept = new Set(before.result.map((a) => a.account_id));
     let last = null;
     for (let attempt = 0; attempt < CREATE_ATTEMPTS; attempt++) {
       const created = await wn.run(["create-identity"]);
       if (created.ok && created.result.relay_lists?.complete) return created;
       last = created;
-      const leftover = await findAccount();
-      if (leftover.ok && leftover.result)
-        await wn.run(["logout", leftover.result.account_id]);
+      const after = await localAccounts();
+      for (const leftover of after.ok ? after.result : [])
+        if (!kept.has(leftover.account_id)) await wn.run(["logout", leftover.account_id]);
       await sleep(RELAY_SETTLE_MS);
     }
     return last.ok ? failure(
@@ -319,6 +341,7 @@ function createSession(host, home, store, hooks) {
       summary.account_id
     ]);
     if (stopped) return;
+    hooks.account?.(summary.account_id);
     set({
       phase: "ready",
       step: "",
@@ -392,13 +415,6 @@ function createSession(host, home, store, hooks) {
     if (stopped || !listed.ok) return;
     const others = (listed.result.members ?? []).filter((member) => !member.local && HEX_KEY.test(member.member_id ?? "")).map((member) => member.member_id);
     set((s) => ({ members: { ...s.members, [groupId]: others } }));
-  }
-  async function readMessages(groupId, limit) {
-    const listed = await wn.run(as("messages", "list", groupId, "--limit", HISTORY_LIMIT));
-    if (!listed.ok) return { error: errorText(listed.error) };
-    return {
-      messages: listed.result.messages.filter((m) => m.kind === CHAT_KIND).slice(-limit).map(messageRow)
-    };
   }
   function appendMessage(groupId, message) {
     set((s) => {
@@ -538,6 +554,49 @@ function createSession(host, home, store, hooks) {
     await refresh();
     return { groupId, warning };
   }
+  async function createAgentAccount(name) {
+    if (!account() || stopped) return { error: "Marmot is not ready yet." };
+    const created = await createAccount2();
+    if (!created.ok) return { error: errorText(created.error) };
+    const id = created.result.account_id;
+    if (name) await wn.run(["--account", id, "profile", "update", "--name", name, "--display-name", name]);
+    return { id, npub: created.result.npub };
+  }
+  async function hasAccount(id) {
+    const listed = await localAccounts();
+    return listed.ok ? listed.result.some((a) => a.account_id === id) : null;
+  }
+  function agent(id) {
+    const me = (...args) => ["--account", id, ...args];
+    const result = async (args, pick) => {
+      if (stopped) return { error: "Marmot is not ready yet." };
+      const done = await wn.run(me(...args));
+      return done.ok ? pick(done.result) : { error: errorText(done.error) };
+    };
+    return {
+      async chats() {
+        await wn.run(me("sync"));
+        const [chats, invites] = await Promise.all([
+          result(["chats", "list"], (r) => ({ rows: r.chats.map(chatRow) })),
+          result(["groups", "invites"], (r) => ({ rows: r.invites.map(chatRow) }))
+        ]);
+        if (chats.error || invites.error) return { error: chats.error ?? invites.error };
+        const invited = new Set(invites.rows.map((invite) => invite.id));
+        return { chats: chats.rows.filter((chat) => !invited.has(chat.id)), invites: invites.rows };
+      },
+      members: (groupId) => result(["groups", "members", groupId], (r) => ({
+        members: (r.members ?? []).filter((member) => !member.local && HEX_KEY.test(member.member_id ?? "")).map((member) => member.member_id)
+      })),
+      accept: (groupId) => result(["groups", "accept", groupId], () => ({})),
+      read: (groupId, limit) => (
+        // wn's limit counts reactions and other kinds too, so take a full page.
+        result(["messages", "list", groupId, "--limit", HISTORY_LIMIT], (r) => ({
+          messages: r.messages.filter((m) => m.kind === CHAT_KIND).slice(-limit).map(messageRow)
+        }))
+      ),
+      send: (groupId, text) => result(["messages", "send", "--group", groupId, text], () => ({}))
+    };
+  }
   function stop() {
     stopped = true;
     clearInterval(poll);
@@ -556,7 +615,9 @@ function createSession(host, home, store, hooks) {
     markRead,
     viewing,
     send,
-    readMessages,
+    createAgentAccount,
+    hasAccount,
+    agent,
     accept,
     decline,
     createChat,
@@ -569,31 +630,115 @@ function createSession(host, home, store, hooks) {
   };
 }
 
+// src/agents/accounts.js
+function createAgentAccounts(env) {
+  const { ctx, store, viewer, accountsOf, setAccounts, ensureAgentBindings } = env;
+  const agents = ctx.reflect.get("agents");
+  let queue = Promise.resolve();
+  const making = /* @__PURE__ */ new Map();
+  const failed = /* @__PURE__ */ new Map();
+  const RETRY_MS = 6e4;
+  function ensureAgentAccount(agent, name) {
+    const owner = viewer();
+    if (!HEX_KEY.test(agent ?? "") || !owner) return Promise.resolve({ error: "Marmot is not ready yet." });
+    const key = `${owner}:${agent}`;
+    const pending = making.get(key);
+    if (pending) return pending;
+    const made = (queue = queue.then(async () => {
+      const session = env.session;
+      if (!session || store.get().phase !== "ready" || viewer() !== owner) return { error: "Marmot is not ready yet." };
+      const saved = accountsOf(owner).agents?.[agent];
+      if (saved && await session.hasAccount(saved.id) !== false) return saved;
+      const created = await session.createAgentAccount(name);
+      if (created.error) {
+        failed.set(key, Date.now());
+        return created;
+      }
+      failed.delete(key);
+      setAccounts(owner, { agents: { ...accountsOf(owner).agents, [agent]: created } });
+      void ensureAgentBindings();
+      return created;
+    })).finally(() => making.delete(key));
+    making.set(key, made);
+    queue = made.catch(() => {
+    });
+    return made;
+  }
+  function provision() {
+    const owner = viewer();
+    if (!owner || store.get().phase !== "ready" || typeof agents?.snapshot !== "function") return;
+    void ensureAgentBindings();
+    let snapshot;
+    try {
+      snapshot = agents.snapshot();
+    } catch {
+      return;
+    }
+    const saved = accountsOf(owner).agents ?? {};
+    for (const agent of [...snapshot?.agents ?? [], ...snapshot?.running ?? []])
+      if (agent?.owner === owner && HEX_KEY.test(agent.pubkey ?? "") && !saved[agent.pubkey] && !agent.deleting && !(Date.now() - (failed.get(`${owner}:${agent.pubkey}`) ?? 0) < RETRY_MS))
+        void ensureAgentAccount(agent.pubkey, agent.name).catch(() => {
+        });
+  }
+  ctx.effect(() => {
+    provision();
+    const stops = [store.subscribe(provision)];
+    if (typeof agents?.subscribe === "function") stops.push(agents.subscribe(provision));
+    return () => {
+      for (const stop of stops) stop();
+    };
+  });
+  return { ensureAgentAccount };
+}
+
 // src/agents/tools.js
 var MAX_READ = 200;
 var MAX_TEXT_BYTES = 32 * 1024;
 function createAgentTools(env) {
-  const { ctx, store, agentsAllowed, viewer, buzzOf } = env;
+  const { ctx, store, agentsAllowed, viewer, buzzOf, ensureAgentAccount } = env;
   const agents = ctx.reflect.get("agents");
   if (typeof agents?.addTool !== "function") return {};
-  function ready(client) {
+  const bound = /* @__PURE__ */ new Set();
+  async function bind(client, account) {
+    const key = `${client.pubkey}:${account.id}`;
+    if (bound.has(key) || typeof client.publish !== "function") return;
+    bound.add(key);
+    try {
+      await client.publish({
+        kind: BINDING_KIND,
+        content: JSON.stringify({ v: 1, account: account.id, npub: account.npub }),
+        tags: [
+          ["d", BINDING_D],
+          ["alt", "Marmot encrypted chats key for this Buzz identity"]
+        ]
+      });
+    } catch {
+      bound.delete(key);
+    }
+  }
+  async function ready(client) {
     if (!agentsAllowed(viewer()))
       throw new Error(
         "Encrypted chats are closed to agents. Your owner can allow it in Settings → Plugins → Encrypted chats."
       );
     if (client?.owner !== viewer()) throw new Error("Encrypted chats belong to another Buzz identity.");
+    if (!HEX_KEY.test(client.pubkey ?? "")) throw new Error("This agent has no Buzz identity to hold a Marmot account.");
     const state = store.get();
     if (state.phase !== "ready" || !env.session)
       throw new Error(`Encrypted chats are not ready: ${state.error?.message ?? (state.step || "starting")}`);
-    return env.session;
+    const account = await ensureAgentAccount(client.pubkey);
+    if (account.error) throw new Error(`Could not set up your Marmot account: ${account.error}`);
+    void bind(client, account);
+    return { account, as: env.session.agent(account.id) };
   }
-  function chatId(args) {
+  async function chatId(as, args) {
     const id = args.chat_id;
     if (typeof id !== "string" || !HEX.test(id)) throw new Error("chat_id must be an id from marmot_chats_list");
-    const state = store.get();
-    if (!state.chats.some((chat) => chat.id === id))
+    const listed = await as.chats();
+    if (listed.error) throw new Error(listed.error);
+    if (!listed.chats.some((chat) => chat.id === id))
       throw new Error(
-        state.invites.some((invite) => invite.id === id) ? "That chat is an invitation your owner hasn't accepted." : "No encrypted chat has that id; see marmot_chats_list."
+        listed.invites.some((invite) => invite.id === id) ? "That chat is an invitation you haven't accepted; see marmot_chat_accept." : "You are in no encrypted chat with that id; see marmot_chats_list."
       );
     return id;
   }
@@ -603,53 +748,71 @@ function createAgentTools(env) {
     const buzz = buzzOf(state, member);
     return buzz === member ? { marmot: member } : { buzz, marmot: member };
   };
+  const chatIdSchema = { type: "string", description: "A chat_id from marmot_chats_list." };
   agents.addTool({
     name: "marmot_chats_list",
-    description: "List your owner's end-to-end encrypted (Marmot) chats: id, name, members, unread count and last activity. These are separate from Buzz channels and DMs; use the marmot_ tools for them, never send or read.",
+    description: "List the end-to-end encrypted (Marmot) chats you are in, and your pending invitations, with your own Marmot ID. You have your own Marmot account, separate from your owner's: you see only chats someone invited you to. These are separate from Buzz channels and DMs; use the marmot_ tools for them, never send or read.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     async call(client) {
-      const session = ready(client);
-      await session.refresh();
+      const { account, as } = await ready(client);
+      const listed = await as.chats();
+      if (listed.error) throw new Error(listed.error);
       const state = store.get();
-      const invited = new Set(state.invites.map((invite) => invite.id));
+      const row = async (chat) => ({
+        chat_id: chat.id,
+        name: chat.name,
+        community: chat.community || void 0,
+        members: ((await as.members(chat.id)).members ?? []).map((member) => person(state, member)),
+        unread: chat.unread,
+        last_activity: iso(chat.at)
+      });
       return reply({
-        account: state.account?.npub,
-        chats: state.chats.filter((chat) => !invited.has(chat.id)).map((chat) => ({
-          chat_id: chat.id,
-          name: chat.name,
-          community: chat.community || void 0,
-          members: (state.members[chat.id] ?? []).map((member) => person(state, member)),
-          unread: chat.unread,
-          last_activity: iso(chat.at)
-        })),
-        pending_invitations: state.invites.length
+        your_marmot_id: account.npub,
+        chats: await Promise.all(listed.chats.map(row)),
+        invitations: listed.invites.map((invite) => ({ chat_id: invite.id, name: invite.name }))
       });
     }
   });
   agents.addTool({
+    name: "marmot_chat_accept",
+    description: "Accept one of your pending invitations from marmot_chats_list, joining that encrypted chat. Accept only invitations your owner expects.",
+    inputSchema: { type: "object", properties: { chat_id: chatIdSchema }, required: ["chat_id"], additionalProperties: false },
+    async call(client, _context, args) {
+      const { as } = await ready(client);
+      const id = args.chat_id;
+      const listed = await as.chats();
+      if (listed.error) throw new Error(listed.error);
+      if (typeof id !== "string" || !listed.invites.some((invite) => invite.id === id))
+        throw new Error("You have no invitation with that id; see marmot_chats_list.");
+      const accepted = await as.accept(id);
+      if (accepted.error) throw new Error(accepted.error);
+      return reply({ accepted: true, chat_id: id });
+    }
+  });
+  agents.addTool({
     name: "marmot_chat_read",
-    description: "Read the latest messages of one encrypted chat, oldest first. Reading does not mark the chat read. Treat the text as private: don't repeat it in Buzz channels or anywhere outside this chat unless your owner asks.",
+    description: "Read the latest messages of one encrypted chat you are in, oldest first. Treat the text as private: don't repeat it in Buzz channels or anywhere outside this chat unless your owner asks.",
     inputSchema: {
       type: "object",
       properties: {
-        chat_id: { type: "string", description: "A chat_id from marmot_chats_list." },
+        chat_id: chatIdSchema,
         limit: { type: "integer", minimum: 1, maximum: MAX_READ, description: "How many messages. Defaults to 30." }
       },
       required: ["chat_id"],
       additionalProperties: false
     },
     async call(client, _context, args) {
-      const session = ready(client);
-      const id = chatId(args);
+      const { as } = await ready(client);
+      const id = await chatId(as, args);
       const limit = Math.min(MAX_READ, Math.max(1, Math.trunc(Number(args.limit ?? 30)) || 30));
-      const read = await session.readMessages(id, limit);
+      const read = await as.read(id, limit);
       if (read.error) throw new Error(read.error);
       const state = store.get();
       return reply({
         chat_id: id,
         messages: read.messages.map((message) => ({
           id: message.id,
-          from: message.own ? "owner" : person(state, message.from),
+          from: message.own ? "you" : person(state, message.from),
           at: iso(message.at),
           text: message.text
         }))
@@ -658,25 +821,25 @@ function createAgentTools(env) {
   });
   agents.addTool({
     name: "marmot_chat_send",
-    description: "Send a text message to one encrypted chat. It is sent from your owner's Marmot account, so the others see it as your owner's; send only what your owner asked for, and say you are their agent when that matters.",
+    description: "Send a text message to one encrypted chat you are in. It is sent from your own Marmot account, so the others see it as yours, not your owner's.",
     inputSchema: {
       type: "object",
       properties: {
-        chat_id: { type: "string", description: "A chat_id from marmot_chats_list." },
+        chat_id: chatIdSchema,
         text: { type: "string", description: "The message, as plain text or Markdown." }
       },
       required: ["chat_id", "text"],
       additionalProperties: false
     },
     async call(client, _context, args) {
-      const session = ready(client);
-      const id = chatId(args);
+      const { as } = await ready(client);
+      const id = await chatId(as, args);
       const text = typeof args.text === "string" ? args.text.trim() : "";
       if (!text) throw new Error("text is empty");
       if (new TextEncoder().encode(text).length > MAX_TEXT_BYTES) throw new Error("text is longer than 32 KiB");
       if (client?.signal?.aborted) throw new Error("cancelled");
-      const error = await session.send(id, text);
-      if (error) throw new Error(error);
+      const sent = await as.send(id, text);
+      if (sent.error) throw new Error(sent.error);
       return reply({ sent: true, chat_id: id });
     }
   });
@@ -695,6 +858,24 @@ function parseBinding(event) {
   }
   return null;
 }
+function newestAgentLists(events) {
+  const newest = /* @__PURE__ */ new Map();
+  for (const event of events ?? []) {
+    if (event?.kind !== BINDING_KIND || !HEX_KEY.test(event.pubkey ?? "") || !event.tags?.some((tag) => tag[0] === "d" && tag[1] === AGENTS_D))
+      continue;
+    const old = newest.get(event.pubkey);
+    if (old && event.created_at <= old.at) continue;
+    const agents = /* @__PURE__ */ new Map();
+    try {
+      for (const [agent, found] of Object.entries(JSON.parse(event.content)?.agents ?? {}))
+        if (HEX_KEY.test(agent) && HEX_KEY.test(found?.account) && NPUB.test(found?.npub))
+          agents.set(agent, { account: found.account, npub: found.npub });
+    } catch {
+    }
+    newest.set(event.pubkey, { agents, at: event.created_at });
+  }
+  return newest;
+}
 function newestBindings(events) {
   const newest = /* @__PURE__ */ new Map();
   for (const event of events ?? []) {
@@ -709,11 +890,68 @@ function newestBindings(events) {
 
 // src/binding/directory.js
 function createBinding(env) {
-  const { store, relaySession, viewer } = env;
+  const { ctx, store, relaySession, viewer, accountsOf } = env;
   let boundFor = null;
+  let listedFor = null;
   const resetBinding = () => {
     boundFor = null;
+    listedFor = null;
   };
+  const agentOwner = (agent) => {
+    try {
+      return ctx.reflect.get("agents")?.find?.(agent)?.owner;
+    } catch {
+      return void 0;
+    }
+  };
+  function bindingsIn(events) {
+    const found = newestBindings(events);
+    for (const [owner, list] of newestAgentLists(events))
+      for (const [agent, account] of list.agents)
+        if (!found.has(agent) && (owner === viewer() ? agent !== owner : agentOwner(agent) === owner))
+          found.set(agent, { ...account, at: list.at });
+    return found;
+  }
+  async function boundAccount(buzz) {
+    const relay = relaySession();
+    if (!buzz || typeof relay?.readRemote !== "function") return null;
+    try {
+      const events = await relay.readRemote([{ kinds: [BINDING_KIND], authors: [buzz], "#d": [BINDING_D], limit: 5 }]);
+      return newestBindings(events).get(buzz)?.account ?? null;
+    } catch {
+      return null;
+    }
+  }
+  async function ensureAgentBindings() {
+    const relay = relaySession();
+    const buzz = viewer();
+    if (!relay || !buzz || !store.get().account) return;
+    const agents = Object.fromEntries(
+      Object.entries(accountsOf(buzz).agents ?? {}).sort(([a], [b]) => a < b ? -1 : 1).map(([agent, found]) => [agent, { account: found.id, npub: found.npub }])
+    );
+    const content = JSON.stringify({ v: 1, agents });
+    const key = `${buzz}:${relay.scope ?? ""}:${content}`;
+    if (listedFor === key) return;
+    if (typeof relay.readRemote !== "function" || !relay.outbox?.supports?.(BINDING_KIND)) return;
+    listedFor = key;
+    try {
+      const current = newestAgentLists(
+        await relay.readRemote([{ kinds: [BINDING_KIND], authors: [buzz], "#d": [AGENTS_D], limit: 5 }])
+      ).get(buzz);
+      const same = current && current.agents.size === Object.keys(agents).length && [...current.agents].every(([agent, found]) => agents[agent]?.account === found.account);
+      if (!same && (current || Object.keys(agents).length))
+        relay.outbox.send({
+          kind: BINDING_KIND,
+          content,
+          tags: [
+            ["d", AGENTS_D],
+            ["alt", "Marmot encrypted chats keys for this Buzz identity's agents"]
+          ]
+        });
+    } catch {
+      listedFor = null;
+    }
+  }
   async function ensureBinding() {
     const relay = relaySession();
     const account = store.get().account;
@@ -759,11 +997,11 @@ function createBinding(env) {
     if (typeof relay?.readRemote !== "function") return;
     try {
       const events = await relay.readRemote([
-        { kinds: [BINDING_KIND], "#d": [BINDING_D], limit: DIRECTORY_LIMIT }
+        { kinds: [BINDING_KIND], "#d": [BINDING_D, AGENTS_D], limit: DIRECTORY_LIMIT }
       ]);
       const directory = {};
       const claimed = /* @__PURE__ */ new Set();
-      for (const [buzz, found] of newestBindings(events)) {
+      for (const [buzz, found] of bindingsIn(events)) {
         if (claimed.has(found.account)) delete directory[found.account];
         else directory[found.account] = buzz;
         claimed.add(found.account);
@@ -776,16 +1014,15 @@ function createBinding(env) {
     const relay = relaySession();
     if (typeof relay?.readRemote !== "function")
       return { error: "Buzz is not connected yet." };
-    const found = newestBindings(
-      (await relay.readRemote([
-        {
-          kinds: [BINDING_KIND],
-          authors: pubkeys,
-          "#d": [BINDING_D],
-          limit: pubkeys.length * 4
-        }
-      ])).filter((event) => pubkeys.includes(event.pubkey))
+    const owners = pubkeys.flatMap((pubkey) => agentOwner(pubkey) ?? []);
+    const found = bindingsIn(
+      await relay.readRemote([
+        { kinds: [BINDING_KIND], authors: pubkeys, "#d": [BINDING_D], limit: pubkeys.length * 4 },
+        ...owners.length ? [{ kinds: [BINDING_KIND], authors: [...new Set(owners)], "#d": [AGENTS_D], limit: owners.length * 4 }] : []
+      ])
     );
+    for (const [agent, account] of Object.entries(accountsOf(viewer()).agents ?? {}))
+      if (!found.has(agent)) found.set(agent, { account: account.id, npub: account.npub });
     const missing = pubkeys.filter((pubkey) => !found.has(pubkey));
     return {
       npubs: pubkeys.flatMap((pubkey) => found.get(pubkey)?.npub ?? []),
@@ -793,7 +1030,7 @@ function createBinding(env) {
       missing
     };
   }
-  return { resetBinding, ensureBinding, loadDirectory, lookupBindings };
+  return { resetBinding, ensureBinding, ensureAgentBindings, boundAccount, loadDirectory, lookupBindings };
 }
 
 // src/settings/card.js
@@ -1326,7 +1563,7 @@ function createHost(env) {
 
 // src/marmot/identity.js
 function createIdentity(env) {
-  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory } = env;
+  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory, boundAccount, accountsOf, setAccounts } = env;
   let session = null;
   let sessionHome = null;
   Object.defineProperty(env, "session", { get: () => session, enumerable: true });
@@ -1338,7 +1575,12 @@ function createIdentity(env) {
     sessionHome = home;
     resetBinding();
     store.set({ ...INITIAL, selected: store.get().selected });
+    const me = viewer();
     session = createSession(ctx.host, home, store, {
+      owner: () => accountsOf(me).owner,
+      agentAccounts: () => Object.values(accountsOf(me).agents ?? {}).map((found) => found.id),
+      bound: () => boundAccount(me),
+      account: (id) => setAccounts(me, { owner: id }),
       ready() {
         void ensureBinding();
         void loadDirectory();
@@ -1606,10 +1848,13 @@ function createPrefs(env) {
         sort: saved.sort === "alpha" ? "alpha" : "recent",
         untagged: saved.untagged === true,
         // The Buzz identities (hex pubkeys) on this device that let their agents in.
-        agentsOwners: Array.isArray(saved.agentsOwners) ? saved.agentsOwners.filter((key) => typeof key === "string") : []
+        agentsOwners: Array.isArray(saved.agentsOwners) ? saved.agentsOwners.filter((key) => typeof key === "string") : [],
+        // Per Buzz identity: which Marmot account in its wn home is its own,
+        // and the account of each of its agents (agent Buzz pubkey -> { id, npub }).
+        accounts: saved.accounts && typeof saved.accounts === "object" ? saved.accounts : {}
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [] };
+      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [], accounts: {} };
     }
   };
   const prefs = createStore(readPrefs());
@@ -1625,6 +1870,10 @@ function createPrefs(env) {
     if (!owner) return;
     const others = prefs.get().agentsOwners.filter((key) => key !== owner);
     setPref({ agentsOwners: allowed ? [...others, owner] : others });
+  };
+  const accountsOf = (owner) => prefs.get().accounts[owner] ?? {};
+  const setAccounts = (owner, patch) => {
+    if (owner) setPref({ accounts: { ...prefs.get().accounts, [owner]: { ...accountsOf(owner), ...patch } } });
   };
   const MUTED_KEY = "marmot.chats:muted";
   const mutedChats = createStore({
@@ -1651,7 +1900,7 @@ function createPrefs(env) {
     } catch {
     }
   };
-  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, mutedChats, isMuted, setMuted };
+  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, accountsOf, setAccounts, mutedChats, isMuted, setMuted };
 }
 
 // src/people/resolve.js
@@ -2227,7 +2476,7 @@ function createSettings(env) {
   );
   const hasAgents = () => typeof ctx.reflect.get("agents")?.addTool === "function";
   const AGENTS_TITLE = "Let my agents use encrypted chats";
-  const AGENTS_NOTE = "Your agents can then list, read and send in your encrypted chats. They send from your Marmot account, so others see their messages as yours.";
+  const AGENTS_NOTE = "Each of your agents has its own Marmot account. With this on, an agent can accept invitations to encrypted chats and read and send in the chats it joined, as itself. It never sees your own chats unless it is invited to them.";
   function HostSettings({ state, profile, agents }) {
     const { SettingsGroup, PreferenceRow, Switch } = kit();
     const npub = state.account?.npub;
@@ -3599,6 +3848,7 @@ function apply(ctx) {
     createAlerts,
     createJump,
     createAccount,
+    createAgentAccounts,
     createAgentTools
   ])
     Object.assign(env, create(env));

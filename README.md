@@ -209,19 +209,35 @@ lists untagged chats and chats tagged for other communities too.
 
 **Agents in Buzz.** Turn on **Let my agents use encrypted chats** in
 **Settings → Plugins → Encrypted chats** (off by default). Your Buzz agents
-then get three tools:
+then get four tools:
 
 | Tool | What it does |
 | --- | --- |
-| `marmot_chats_list` | Your encrypted chats: id, name, members, unread count |
-| `marmot_chat_read` | The latest messages of one chat (up to 200); doesn't mark it read |
-| `marmot_chat_send` | Sends a text message to one chat |
+| `marmot_chats_list` | The agent's own Marmot ID, its chats and its pending invitations |
+| `marmot_chat_accept` | Accepts one of its invitations |
+| `marmot_chat_read` | The latest messages of one of its chats (up to 200) |
+| `marmot_chat_send` | Sends a text message to one of its chats |
 
-Agents act through **your** Marmot account: the other members see an agent's
-message as yours, and an agent can read every chat you have accepted. They
-can't accept invitations, create chats or change members. The decrypted text
-an agent reads goes to that agent's model provider like the rest of its
-context, so leave this off for chats that must stay on your devices.
+**Every agent has its own Marmot account.** When Buzz lists an agent you own
+(right after you create it, or the first time the plugin runs with it), the
+plugin creates a Marmot account for it in your wn home, next to yours, with
+its own key in the same keychain. The plugin does this whether or not the
+setting above is on; the setting only gates the tools.
+
+- An agent is in a chat only once someone invites it: pick the agent in
+  **New chat**'s To field like a person. Its messages are its own, shown with
+  the agent's Buzz name, not yours. It can't read your chats unless it is a
+  member.
+- You publish your agents' Marmot IDs in one event signed by your Buzz key
+  (kind 30315, `d` = `marmot.chats:agents`), so others can invite an agent
+  before it has ever run. Other people's plugins accept that list only for
+  agents Buzz says you own. On its first tool call an agent also publishes the
+  usual binding under its own Buzz key, which outranks the list.
+- Agents can't create chats or change members. The agent's key lives on the
+  machine whose Buzz created the account, so an agent's encrypted chats work
+  only where that Buzz runs.
+- The decrypted text an agent reads goes to that agent's model provider like
+  the rest of its context.
 
 **Agents outside Buzz.** A coding agent or script gets its own Marmot account
 with `scripts/marmot-agent.sh`, which wraps `wn` with its own home

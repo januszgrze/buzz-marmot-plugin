@@ -1,13 +1,30 @@
-// Agent tools: closed until the owner allows them in Settings, then list,
-// read and send in an encrypted chat as the owner's Marmot account.
-import { PEER_BUZZ, VIEWER, log } from "./config.mjs";
-import { agentTools, kit } from "./buzz.mjs";
+// Agent tools: closed until the owner allows them in Settings. Each agent has
+// its own Marmot account: it accepts its own invites, and reads and sends as itself.
+import { AGENTS_D, AGENT_BUZZ, BINDING_D, PEER_BUZZ, TAG_A, VIEWER, log } from "./config.mjs";
+import { events, publish } from "./relay.mjs";
+import { agentTools, kit, rowIds } from "./buzz.mjs";
 import { h } from "./dom.mjs";
 import { click, waitFor } from "./assert.mjs";
 import { peer } from "./wn.mjs";
 
-const client = { owner: VIEWER, signal: new AbortController().signal };
+const published = [];
+const client = {
+  owner: VIEWER,
+  pubkey: AGENT_BUZZ,
+  signal: new AbortController().signal,
+  publish: async (event) => (published.push(event), publish(AGENT_BUZZ, event)),
+};
 const call = async (name, args = {}, as = client) => JSON.parse(await agentTools.get(name).call(as, {}, args));
+/** `waitFor` for a check that has to call a tool. */
+async function until(what, check, timeoutMs) {
+  const start = Date.now();
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
 const refused = async (what, run) => {
   try {
     await run();
@@ -17,10 +34,10 @@ const refused = async (what, run) => {
   throw new Error(`${what} was not refused`);
 };
 
-/** The tools against `peerGroup`, an accepted chat with messages both ways. */
-export async function checkAgentTools(peerGroup) {
+/** The tools for the viewer's agent; `peerGroup` is the owner's chat, `bound` the owner's binding. */
+export async function checkAgentTools(peerGroup, bound) {
   const names = [...agentTools.keys()].sort().join();
-  if (names !== "marmot_chat_read,marmot_chat_send,marmot_chats_list") throw new Error(`agent tools: ${names}`);
+  if (names !== "marmot_chat_accept,marmot_chat_read,marmot_chat_send,marmot_chats_list") throw new Error(`agent tools: ${names}`);
   for (const tool of agentTools.values())
     if (!/^[a-z][a-z0-9_]{0,63}$/.test(tool.name) || tool.inputSchema.additionalProperties !== false)
       throw new Error(`agent tool ${tool.name} is malformed`);
@@ -54,25 +71,39 @@ export async function checkAgentTools(peerGroup) {
   const stranger = await refused("another owner's agent", () => call("marmot_chats_list", {}, { owner: PEER_BUZZ }));
   if (!/another Buzz identity/.test(stranger)) throw new Error(`stranger: ${stranger}`);
 
-  const { chats } = await call("marmot_chats_list");
-  const chat = chats.find((entry) => entry.chat_id === peerGroup);
-  if (!chat || chat.members[0]?.buzz !== PEER_BUZZ) throw new Error(`chats: ${JSON.stringify(chats)}`);
-
-  const { messages } = await call("marmot_chat_read", { chat_id: peerGroup, limit: 10 });
-  const texts = messages.map((message) => `${message.from === "owner" ? "owner" : message.from.buzz}: ${message.text}`);
-  if (texts.join("|") !== `${PEER_BUZZ}: hello from the CLI peer|owner: hello back from the plugin`)
-    throw new Error(`read: ${texts.join("|")}`);
-  const one = await call("marmot_chat_read", { chat_id: peerGroup, limit: 1 });
-  if (one.messages.length !== 1 || one.messages[0].text !== "hello back from the plugin")
-    throw new Error(`read limit 1: ${JSON.stringify(one.messages)}`);
-
-  const unknown = await refused("an unknown chat", () => call("marmot_chat_send", { chat_id: "00".repeat(16), text: "x" }));
-  if (!/marmot_chats_list/.test(unknown)) throw new Error(`unknown chat: ${unknown}`);
-  await refused("an empty message", () => call("marmot_chat_send", { chat_id: peerGroup, text: "  " }));
-  await call("marmot_chat_send", { chat_id: peerGroup, text: "sent by the owner's agent" });
-  await waitFor("peer to receive the agent's message", () => peer("messages", "list", peerGroup, "--limit", "5").messages.some((m) => m.plaintext === "sent by the owner's agent"), 30_000);
-  await waitFor("the agent's message in the open chat", () =>
-    [...document.querySelectorAll("[data-testid=message]")].some((m) => m.textContent === "sent by the owner's agent"),
+  // The agent got its own account when Buzz listed it, and the owner published it.
+  const listEvent = await waitFor("the owner's list of agent accounts", () =>
+    events.findLast((e) => e.pubkey === VIEWER && e.kind === 30315 && e.tags.some((t) => t[0] === "d" && t[1] === AGENTS_D) && JSON.parse(e.content).agents[AGENT_BUZZ]),
   );
-  log("agent tools: closed by default; list, read and send work once allowed");
+  const listedAgent = JSON.parse(listEvent.content).agents[AGENT_BUZZ];
+  if (listedAgent.account === bound.account) throw new Error("the agent shares its owner's Marmot account");
+
+  const first = await call("marmot_chats_list");
+  if (first.your_marmot_id !== listedAgent.npub) throw new Error(`the agent's Marmot ID: ${JSON.stringify(first)}`);
+  if (first.chats.length || first.invitations.length) throw new Error(`a new agent already has chats: ${JSON.stringify(first)}`);
+  const own = await waitFor("the agent's own signed binding", () => published.find((e) => e.kind === 30315 && e.tags.some((t) => t[1] === BINDING_D)), 5_000);
+  if (JSON.parse(own.content).account !== listedAgent.account) throw new Error("the agent's binding names another account");
+  const notIn = await refused("the owner's chat", () => call("marmot_chat_read", { chat_id: peerGroup }));
+  if (!/no encrypted chat/.test(notIn)) throw new Error(`owner's chat: ${notIn}`);
+
+  // The peer invites the agent; the agent accepts, reads and answers as itself.
+  const group = peer("groups", "create", `--description=${TAG_A}`, "agent chat", listedAgent.npub).group_id;
+  const invited = await until("the agent's invitation", async () => (await call("marmot_chats_list")).invitations.find((i) => i.chat_id === group), 240_000);
+  await refused("reading an unaccepted chat", () => call("marmot_chat_read", { chat_id: group }));
+  await call("marmot_chat_accept", { chat_id: invited.chat_id });
+  peer("messages", "send", "--group", group, "hello agent");
+  await until("the agent to read the peer's message", async () => {
+    const { messages } = await call("marmot_chat_read", { chat_id: group, limit: 5 });
+    return messages.some((m) => m.text === "hello agent" && m.from.buzz === PEER_BUZZ);
+  }, 60_000);
+  const { chats } = await call("marmot_chats_list");
+  if (chats.find((c) => c.chat_id === group)?.members[0]?.buzz !== PEER_BUZZ) throw new Error(`chats: ${JSON.stringify(chats)}`);
+  await refused("an empty message", () => call("marmot_chat_send", { chat_id: group, text: "  " }));
+  await call("marmot_chat_send", { chat_id: group, text: "sent by the agent itself" });
+  await waitFor("peer to receive the agent's message from the agent's account", () =>
+    peer("messages", "list", group, "--limit", "5").messages.some((m) => m.plaintext === "sent by the agent itself" && m.from === listedAgent.account), 30_000);
+  const mine = await call("marmot_chat_read", { chat_id: group, limit: 1 });
+  if (mine.messages[0]?.from !== "you") throw new Error(`read own: ${JSON.stringify(mine.messages)}`);
+  if (rowIds().includes(group)) throw new Error("the agent's chat is listed among the owner's");
+  log("agent tools: closed by default; the agent has its own account, accepts, reads and sends as itself");
 }
