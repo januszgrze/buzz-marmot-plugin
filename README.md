@@ -226,7 +226,8 @@ creates no agent accounts and publishes nothing about your agents. Turning it
 off again closes the tools and takes this device's agents off your published
 list; their accounts and keys stay on this device for the next time, and an
 agent that already published its own Marmot ID can still be invited, but can't
-read or answer. An agent's
+read or answer. The list is per community, so turning the setting off takes
+effect in each community the next time you open it there. An agent's
 account names its Buzz agent in its profile (`buzz-agent:<key>`), so the
 plugin finds it again if its own settings are lost.
 
