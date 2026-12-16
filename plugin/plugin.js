@@ -394,9 +394,11 @@ function createSession(host, home, store, hooks) {
     set((s) => ({ members: { ...s.members, [groupId]: others } }));
   }
   async function readMessages(groupId, limit) {
-    const listed = await wn.run(as("messages", "list", groupId, "--limit", String(limit)));
+    const listed = await wn.run(as("messages", "list", groupId, "--limit", HISTORY_LIMIT));
     if (!listed.ok) return { error: errorText(listed.error) };
-    return { messages: listed.result.messages.filter((m) => m.kind === CHAT_KIND).map(messageRow) };
+    return {
+      messages: listed.result.messages.filter((m) => m.kind === CHAT_KIND).slice(-limit).map(messageRow)
+    };
   }
   function appendMessage(groupId, message) {
     set((s) => {
@@ -575,7 +577,7 @@ function createAgentTools(env) {
   const agents = ctx.reflect.get("agents");
   if (typeof agents?.addTool !== "function") return {};
   function ready(client) {
-    if (!prefs.get().agents)
+    if (!viewer() || prefs.get().agentsOwner !== viewer())
       throw new Error(
         "Encrypted chats are closed to agents. Your owner can allow it in Settings → Plugins → Encrypted chats."
       );
@@ -1603,10 +1605,11 @@ function createPrefs(env) {
         filter: saved.filter === "unreads" ? "unreads" : "all",
         sort: saved.sort === "alpha" ? "alpha" : "recent",
         untagged: saved.untagged === true,
-        agents: saved.agents === true
+        // The Buzz identity (hex pubkey) that let its agents in, or "".
+        agentsOwner: typeof saved.agentsOwner === "string" ? saved.agentsOwner : ""
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false, agents: false };
+      return { filter: "all", sort: "recent", untagged: false, agentsOwner: "" };
     }
   };
   const prefs = createStore(readPrefs());
@@ -2253,7 +2256,7 @@ function createSettings(env) {
           trailing: h(Switch, {
             "aria-label": AGENTS_TITLE,
             checked: agents,
-            onCheckedChange: (checked) => setPref({ agents: checked })
+            onCheckedChange: (checked) => setPref({ agentsOwner: checked ? viewer() : "" })
           })
         })
       )
@@ -2262,8 +2265,9 @@ function createSettings(env) {
   function MarmotSettings() {
     const state = useStore();
     const relay = useRelaySession();
-    const { agents } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
+    const { agentsOwner } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const me = viewer();
+    const agents = Boolean(me) && agentsOwner === me;
     const profiles = useProfiles(relay, me ? [me] : []);
     const found = me ? profiles.get(me) : void 0;
     const profile = found && { ...found, picture: avatarSrc(relay, found.picture) };
@@ -2282,7 +2286,7 @@ function createSettings(env) {
         h("input", {
           type: "checkbox",
           checked: agents,
-          onChange: (event) => setPref({ agents: event.target.checked })
+          onChange: (event) => setPref({ agentsOwner: event.target.checked ? me : "" })
         }),
         h(
           "span",

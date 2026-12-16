@@ -232,9 +232,15 @@ export function createSession(host, home, store, hooks) {
   /** The latest `limit` chat messages, oldest first, without touching the
    * open chat's rows or its read marker. */
   async function readMessages(groupId, limit) {
-    const listed = await wn.run(as("messages", "list", groupId, "--limit", String(limit)));
+    // wn's limit counts reactions and other kinds too, so take a full page.
+    const listed = await wn.run(as("messages", "list", groupId, "--limit", HISTORY_LIMIT));
     if (!listed.ok) return { error: errorText(listed.error) };
-    return { messages: listed.result.messages.filter((m) => m.kind === CHAT_KIND).map(messageRow) };
+    return {
+      messages: listed.result.messages
+        .filter((m) => m.kind === CHAT_KIND)
+        .slice(-limit)
+        .map(messageRow),
+    };
   }
 
   function appendMessage(groupId, message) {
