@@ -13,14 +13,20 @@ async function choose(label) {
   const item = await waitFor(`the ${label} item`, () => menuItem(label), 5_000);
   click(item);
 }
-const alertsFor = (group) => surfaces.notifications.filter((n) => n.target.route?.chat === group);
+// The page closes the chat in an effect, so give it a moment before the peer
+// writes; otherwise the message lands in a chat still marked open.
+async function leaveChat() {
+  navigate({ new: true });
+  await sleep(500);
+}
+const alertsFor = (group) => surfaces.notifications.filter((n) => n.target.route?.params?.chat === group);
 
 /** Checks the surfaces against the accepted chat `peerGroup`. */
 export async function checkSurfaces(peerGroup) {
   const [search] = surfaces.searches;
   const found = await search.search({ query: "peer", scope: { kind: "community" }, limit: 5, signal: new AbortController().signal });
   const hit = found.items.find((item) => item.id === peerGroup);
-  if (!hit || hit.target.route?.chat !== peerGroup || hit.target.scope?.kind !== "community")
+  if (!hit || hit.target.route?.params?.chat !== peerGroup || hit.target.scope?.kind !== "community")
     throw new Error(`search for "peer": ${JSON.stringify(found.items)}`);
   if (!surfaces.quickViews.length || !surfaces.shortcuts.some((s) => s.id === "jump-to-chat"))
     throw new Error("no quick view and shortcut to jump to a chat");
@@ -29,7 +35,7 @@ export async function checkSurfaces(peerGroup) {
   log("search finds the chat; quick view, shortcut and account action registered");
 
   // A message to a chat that isn't open: an OS notification and the Dock count.
-  navigate({ new: true });
+  await leaveChat();
   const [dock] = surfaces.dockBadges;
   const before = alertsFor(peerGroup).length;
   peer("messages", "send", "--group", peerGroup, "secret words for the notification");
@@ -39,19 +45,21 @@ export async function checkSurfaces(peerGroup) {
   if (dock.count(() => false) !== 0) throw new Error("the Dock count ignores Buzz's notification settings");
   log("notification:", alert.title, "|", alert.body, "| Dock count", dock.count(() => true));
 
-  // The header's chat menu: rename, then mute (which silences notifications).
+  // The header's chat menu: rename as a non-admin, then mute (which silences notifications).
   openRow(peerGroup);
   await choose("Rename…");
   const input = await waitFor("the rename field", () => document.querySelector("[role=dialog] input"), 5_000);
   setInput(input, "Renamed from Buzz");
   document.querySelector("[role=dialog] form").requestSubmit();
-  await waitFor("the renamed row", () => rows().find((row) => row.id === peerGroup)?.label === "Renamed from Buzz", 60_000);
-  await waitFor("the peer to see the new name", () => peer("chats", "list").chats?.some((c) => c.group_id === peerGroup && c.profile?.name === "Renamed from Buzz"), 60_000);
-  log("renamed from the header menu; peer sees", "Renamed from Buzz");
+  // The peer made the chat, so only the peer is an admin.
+  await waitFor("the admin-only rename error", () => document.querySelector("[role=dialog]")?.textContent.includes("Only the chat's admins can rename it."), 60_000);
+  click(byText("[role=dialog] button", "Cancel"));
+  await waitFor("the rename dialog to close", () => !document.querySelector("[role=dialog]"), 5_000);
+  log("rename from the header menu: a member who isn't an admin is told why");
 
   await choose("Until I turn it back on");
   await waitFor("the mute toast", () => toasts.some((t) => /^Muted/.test(t.message)), 30_000);
-  navigate({ new: true });
+  await leaveChat();
   const muted = alertsFor(peerGroup).length;
   peer("messages", "send", "--group", peerGroup, "while muted");
   await waitFor("the muted message to arrive", () => rows().find((row) => row.id === peerGroup)?.icon?.props?.unread, 60_000);

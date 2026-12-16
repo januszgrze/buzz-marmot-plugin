@@ -102,7 +102,8 @@ export function createChatActions(env) {
       if (problem === null) {
         toast("Chat renamed");
         onClose();
-      } else setError(problem ?? "Marmot is not ready yet.");
+      } else if (problem?.includes("not_group_admin")) setError("Only the chat's admins can rename it.");
+      else setError(problem ?? "Marmot is not ready yet.");
     };
     return h(
       Dialog,
