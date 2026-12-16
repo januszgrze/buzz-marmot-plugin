@@ -3,7 +3,7 @@ import { INITIAL } from "../marmot/session.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createAlerts(env) {
-  const { ctx, store, isMuted, pageTarget, entries, subscribeEntries, unreadCount } = env;
+  const { ctx, store, isMuted, pageTarget, allEntries, subscribeEntries, unreadCount } = env;
   const notifications = ctx.reflect.get("notifications");
   if (!notifications) return {};
 
@@ -11,7 +11,7 @@ export function createAlerts(env) {
     try {
       notifications.dockBadge({
         id: "unread",
-        count: (allows) => unreadCount(entries(), (item) => allows(pageTarget({ chat: item.id }))),
+        count: (allows) => unreadCount(allEntries(), (item) => allows(pageTarget({ chat: item.id }))),
         subscribe: subscribeEntries,
       });
     } catch {}
@@ -31,7 +31,8 @@ export function createAlerts(env) {
       .submit({
         sourceKey,
         target: pageTarget({ chat: item.id }),
-        title: item.title,
+        // Another community's chat names it: opening it takes a switch.
+        title: item.elsewhere ? `${item.title} · ${item.elsewhere.replace(/^wss?:\/\//, "")}` : item.title,
         // Message text stays out of the OS notification centre.
         body,
         eligible: () => {
@@ -49,13 +50,12 @@ export function createAlerts(env) {
     }
     // Ready comes before the first chat list; that list is the baseline.
     if (state.chats === INITIAL.chats && state.invites === INITIAL.invites) return;
-    // Every chat, not just this community's, so a switch back alerts nothing.
     const next = new Map([
       ...state.chats.map((chat) => [chat.id, chat.unread]),
       ...state.invites.map((invite) => [invite.id, "invite"]),
     ]);
     if (seen)
-      for (const item of entries(state)) {
+      for (const item of allEntries(state)) {
         const before = seen.get(item.id);
         if (item.muted) continue;
         if (item.invite && before !== "invite")

@@ -48,6 +48,10 @@ dev/strfry.conf        that relay's config
   notifications (title only, never message text) under Buzz's notification
   settings, as **Encrypted messages**. Muted chats stay quiet. Unread messages
   add to the Dock count on macOS and to the page's badge in the sidebar.
+  Notifications and the Dock count cover every community's chats (one from
+  another community names it in its title); the sidebar badge counts the
+  active community's only. Chats with no community tag notify only with
+  **Show untagged chats** on.
 - **Buzz search** lists matching encrypted chats in their own group, and
   **⌘⇧K** (Ctrl+Shift+K) opens a quick view to jump to one.
 - The **account menu** has **Marmot ID**, to see and copy your key.

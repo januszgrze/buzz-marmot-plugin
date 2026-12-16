@@ -1,7 +1,7 @@
 // Buzz surfaces beyond the page: search, the quick view, the Dock count, OS
 // notifications, the account menu, and the conversation header's chat menu.
-import { log, sleep } from "./config.mjs";
-import { navigate, openRow, rows, surfaces, toasts } from "./buzz.mjs";
+import { COMMUNITY_A, COMMUNITY_B, log, sleep } from "./config.mjs";
+import { navigate, openRow, rows, surfaces, switchCommunity, toasts } from "./buzz.mjs";
 import { byText, click, setInput, waitFor } from "./assert.mjs";
 import { peer } from "./wn.mjs";
 
@@ -44,6 +44,16 @@ export async function checkSurfaces(peerGroup) {
   await waitFor("the Dock count", () => dock.count(() => true) > 0, 10_000);
   if (dock.count(() => false) !== 0) throw new Error("the Dock count ignores Buzz's notification settings");
   log("notification:", alert.title, "|", alert.body, "| Dock count", dock.count(() => true));
+
+  // The same from another community: it still notifies, naming the chat's community.
+  switchCommunity(COMMUNITY_B);
+  const away = alertsFor(peerGroup).length;
+  peer("messages", "send", "--group", peerGroup, "words while in another community");
+  const far = await waitFor("an OS notification from another community", () => alertsFor(peerGroup)[away], 60_000);
+  if (!far.title.includes("community-a.test")) throw new Error(`the notification doesn't name its community: ${far.title}`);
+  if (dock.count(() => true) < 2) throw new Error("the Dock count leaves out another community's chat");
+  switchCommunity(COMMUNITY_A);
+  log("notification from another community:", far.title);
 
   // The header's chat menu: rename as a non-admin, then mute (which silences notifications).
   openRow(peerGroup);

@@ -1,5 +1,5 @@
-// The chats the active community shows, with their titles: what search, the
-// quick view, alerts and the Dock count read.
+// The chats the active community shows, with their titles: what search and
+// the quick view read. Alerts and the Dock count read every community's.
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createEntries(env) {
@@ -8,12 +8,14 @@ export function createEntries(env) {
   const profilesNow = () => relaySession()?.profiles?.snapshot?.() ?? emptyProfiles;
 
   /** Invites first, then chats by recent activity, as the sidebar lists them. */
-  function entries(state = store.get(), profiles = profilesNow()) {
+  function entries(state = store.get(), profiles = profilesNow(), everywhere = false) {
     if (state.phase !== "ready") return [];
     const relay = relaySession();
     const community = activeCommunity();
     const { untagged } = prefs.get();
-    const visible = (chat) => inView(chat, community, untagged);
+    // `everywhere` takes every community's chats; untagged ones stay opt-in.
+    const visible = (chat) => inView(chat, community, untagged) || (everywhere && !!chat.community);
+    const elsewhere = (chat) => (everywhere && !inView(chat, community, untagged) ? chat.community : undefined);
     const invited = new Set(state.invites.map((invite) => invite.id));
     const entry = (chat, invite) => {
       const people = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
@@ -22,6 +24,8 @@ export function createEntries(env) {
         id: chat.id,
         chat,
         invite,
+        // Set when the chat is another community's.
+        elsewhere: elsewhere(chat),
         title: chatTitle(state, chat, profiles),
         // A group's title is its own name, so search also matches its members.
         names: people.map((pubkey) => personName(profiles, pubkey)),
@@ -37,6 +41,9 @@ export function createEntries(env) {
         .map((chat) => entry(chat, false)),
     ];
   }
+
+  /** Every community's chats: alerts and the Dock count are not per community. */
+  const allEntries = (state, profiles) => entries(state, profiles, true);
 
   /** Calls `listener` whenever `entries()` may answer differently. */
   function subscribeEntries(listener) {
@@ -64,5 +71,5 @@ export function createEntries(env) {
       (sum, item) => (item.muted || !allows(item) ? sum : sum + (item.invite ? 1 : item.unread)),
       0,
     );
-  return { entries, subscribeEntries, unreadCount, profilesNow };
+  return { entries, allEntries, subscribeEntries, unreadCount, profilesNow };
 }

@@ -1,8 +1,8 @@
 // Community tagging: chats tagged for a community are listed in it only,
 // the open tab follows a switch, and Show untagged chats shows the rest.
 import { COMMUNITY_A, COMMUNITY_B, TAG_A, log } from "./config.mjs";
-import { rowIds, rows, switchCommunity } from "./buzz.mjs";
-import { text, waitFor } from "./assert.mjs";
+import { navTarget, openRow, rowIds, rows, switchCommunity } from "./buzz.mjs";
+import { click, text, waitFor } from "./assert.mjs";
 import { setUntagged } from "./sidebar.mjs";
 import { peer } from "./wn.mjs";
 
@@ -47,4 +47,13 @@ export async function checkUntaggedInvite(bound, newGroup) {
   if (rowIds().includes(untagged)) throw new Error("an untagged invite is listed with Show untagged chats off");
   if (!rowIds().includes(newGroup)) throw new Error("A's own chat went missing in A");
   log("community: an untagged invite is hidden by default and shown with Show untagged chats");
+  // Declining from the invite card leaves for New chat, not a page on a chat that is gone.
+  await setUntagged(true);
+  openRow(untagged);
+  const declines = () => [...document.querySelectorAll("button")].filter((el) => el.textContent.trim() === "Decline");
+  click(await waitFor("the invite card's Decline", () => declines()[0], 10_000));
+  click(await waitFor("the confirmation's Decline", () => declines()[1], 5_000));
+  await waitFor("New chat after declining", () => navTarget?.route?.params?.new === true && !rowIds().includes(untagged), 30_000);
+  await setUntagged(false);
+  log("declining from the invite card moves to New chat");
 }

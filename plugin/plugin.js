@@ -2136,15 +2136,20 @@ function createSettings(env) {
 
 // src/conversation/timeline.js
 function createTimeline(env) {
-  const { React, h, ui, viewer, Button, Loading, Confirm, subtle, danger } = env;
+  const { ctx, React, h, ui, viewer, pageTarget, Button, Loading, Confirm, subtle, danger } = env;
   function Invite({ chat }) {
     const [busy, setBusy] = React.useState(null);
     const [error, setError] = React.useState(null);
     const [asking, setAsking] = React.useState(false);
+    const decline = async () => {
+      const problem = env.session ? await env.session.decline(chat.id) : "Marmot is not ready yet.";
+      if (!problem) void ctx.navigation.open(pageTarget(NEW_CHAT));
+      return problem;
+    };
     const act = async (kind) => {
       setBusy(kind);
       setError(null);
-      const problem = env.session ? await (kind === "accept" ? env.session.accept(chat.id) : env.session.decline(chat.id)) : "Not ready";
+      const problem = kind === "decline" ? await decline() : env.session ? await env.session.accept(chat.id) : "Marmot is not ready yet.";
       setBusy(null);
       if (problem) setError(problem);
     };
@@ -2189,7 +2194,7 @@ function createTimeline(env) {
           title: "Decline this invite?",
           description: "You won't join the chat, and someone has to invite you again.",
           action: "Decline",
-          run: () => env.session?.decline(chat.id) ?? "Marmot is not ready yet."
+          run: decline
         },
         onClose: () => setAsking(false)
       })
@@ -2820,12 +2825,13 @@ function createChatActions(env) {
 function createEntries(env) {
   const { ctx, store, prefs, mutedChats, isMuted, relaySession, emptyProfiles, activeCommunity, inView, buzzOf, personName, chatTitle, avatarSrc } = env;
   const profilesNow = () => relaySession()?.profiles?.snapshot?.() ?? emptyProfiles;
-  function entries(state = store.get(), profiles = profilesNow()) {
+  function entries(state = store.get(), profiles = profilesNow(), everywhere = false) {
     if (state.phase !== "ready") return [];
     const relay = relaySession();
     const community = activeCommunity();
     const { untagged } = prefs.get();
-    const visible = (chat) => inView(chat, community, untagged);
+    const visible = (chat) => inView(chat, community, untagged) || everywhere && !!chat.community;
+    const elsewhere = (chat) => everywhere && !inView(chat, community, untagged) ? chat.community : void 0;
     const invited = new Set(state.invites.map((invite) => invite.id));
     const entry = (chat, invite) => {
       const people = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
@@ -2834,6 +2840,8 @@ function createEntries(env) {
         id: chat.id,
         chat,
         invite,
+        // Set when the chat is another community's.
+        elsewhere: elsewhere(chat),
         title: chatTitle(state, chat, profiles),
         // A group's title is its own name, so search also matches its members.
         names: people.map((pubkey) => personName(profiles, pubkey)),
@@ -2847,6 +2855,7 @@ function createEntries(env) {
       ...state.chats.filter((chat) => !chat.pending && !invited.has(chat.id) && visible(chat)).map((chat) => entry(chat, false))
     ];
   }
+  const allEntries = (state, profiles) => entries(state, profiles, true);
   function subscribeEntries(listener) {
     const stops = [store.subscribe(listener), prefs.subscribe(listener), mutedChats.subscribe(listener), ctx.relay.subscribe(listener)];
     let profiles = null;
@@ -2869,19 +2878,19 @@ function createEntries(env) {
     (sum, item) => item.muted || !allows(item) ? sum : sum + (item.invite ? 1 : item.unread),
     0
   );
-  return { entries, subscribeEntries, unreadCount, profilesNow };
+  return { entries, allEntries, subscribeEntries, unreadCount, profilesNow };
 }
 
 // src/surfaces/alerts.js
 function createAlerts(env) {
-  const { ctx, store, isMuted, pageTarget, entries, subscribeEntries, unreadCount } = env;
+  const { ctx, store, isMuted, pageTarget, allEntries, subscribeEntries, unreadCount } = env;
   const notifications = ctx.reflect.get("notifications");
   if (!notifications) return {};
   if (typeof notifications.dockBadge === "function") {
     try {
       notifications.dockBadge({
         id: "unread",
-        count: (allows) => unreadCount(entries(), (item) => allows(pageTarget({ chat: item.id }))),
+        count: (allows) => unreadCount(allEntries(), (item) => allows(pageTarget({ chat: item.id }))),
         subscribe: subscribeEntries
       });
     } catch {
@@ -2897,7 +2906,8 @@ function createAlerts(env) {
   const alert = (item, sourceKey, body) => void category.submit({
     sourceKey,
     target: pageTarget({ chat: item.id }),
-    title: item.title,
+    // Another community's chat names it: opening it takes a switch.
+    title: item.elsewhere ? `${item.title} · ${item.elsewhere.replace(/^wss?:\/\//, "")}` : item.title,
     // Message text stays out of the OS notification centre.
     body,
     eligible: () => {
@@ -2919,7 +2929,7 @@ function createAlerts(env) {
       ...state.invites.map((invite) => [invite.id, "invite"])
     ]);
     if (seen)
-      for (const item of entries(state)) {
+      for (const item of allEntries(state)) {
         const before = seen.get(item.id);
         if (item.muted) continue;
         if (item.invite && before !== "invite")
