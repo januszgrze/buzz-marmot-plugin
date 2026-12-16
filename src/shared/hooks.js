@@ -35,8 +35,14 @@ export function createHooks(env) {
     return map;
   }
 
-  async function copy(text) {
+  /** Copies `text`; with `done`, says so in a host toast. */
+  async function copy(text, done) {
     await navigator.clipboard?.writeText(text);
+    if (done) {
+      try {
+        ctx.reflect.get("ui")?.toast?.({ message: done, tone: "success" });
+      } catch {}
+    }
   }
   return { useStore, useRelaySession, pageTarget, emptyProfiles, noProfiles, noSubscribe, useProfiles, copy };
 }

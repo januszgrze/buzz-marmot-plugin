@@ -1,7 +1,7 @@
 // One encrypted conversation in Buzz's tab workspace.
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createConversation(env) {
-  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton } = env;
+  const { ctx, React, h, conversation, ui, viewer, useProfiles, buzzOf, personName, chatTitle, avatarSrc, LockIcon, EmptyState, danger, warning, feedbackStyle, rootStyle, columnStyle, Invite, Timeline, Identity, InfoButton, MembersButton, ChatMenu } = env;
 
   /** One encrypted conversation in Buzz's tab workspace, rows and composer. */
   function Conversation({ state, chat, relay }) {
@@ -105,7 +105,13 @@ export function createConversation(env) {
               value: "conversation",
               select: () => {},
               identity: h(Identity, { title, people }),
-              actions: h(InfoButton, { relay }),
+              actions: h(
+                React.Fragment,
+                null,
+                h(MembersButton, { people, me }),
+                h(InfoButton, { relay }),
+                h(ChatMenu, { chat, title, invited }),
+              ),
               items: [
                 {
                   id: "conversation",

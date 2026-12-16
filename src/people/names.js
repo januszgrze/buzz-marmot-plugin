@@ -14,10 +14,12 @@ export function createNames(env) {
     return profiles.get(pubkey)?.name?.trim() || shortKey(pubkey);
   }
 
-  /** Like a Buzz DM: the other people's names, else the group's own name. */
+  /** A 1:1 chat is named like a Buzz DM, by the other person; a group by its
+   * own name, falling back to its members' names. */
   function chatTitle(state, chat, profiles) {
     const others = state.members[chat.id];
     if (!others?.length) return chat.name;
+    if (others.length > 1 && chat.name !== "Untitled chat") return chat.name;
     return others
       .map((member) => {
         const pubkey = buzzOf(state, member);

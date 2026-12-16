@@ -327,6 +327,33 @@ export function createSession(host, home, store, hooks) {
     return null;
   }
 
+  /** Runs a chat-management command, then reads the chat list again. */
+  async function manage(args, after) {
+    if (!account() || stopped) return "Marmot is not ready yet.";
+    const done = await wn.run(as(...args));
+    if (!done.ok) return errorText(done.error);
+    after?.();
+    await refresh();
+    return null;
+  }
+  const rename = (groupId, name) => manage(["groups", "rename", groupId, name]);
+  const mute = (groupId, duration) => manage(["chats", "mute", groupId, duration]);
+  const unmute = (groupId) => manage(["chats", "unmute", groupId]);
+  const leaveOrArchive = (args, groupId) =>
+    manage(args, () => {
+      if (store.get().selected === groupId) set({ selected: null });
+    });
+  const archive = (groupId) => leaveOrArchive(["chats", "archive", groupId], groupId);
+  // A leave can stay unsettled until an admin commits it, so the chat is
+  // archived too, as `groups decline` does, to drop it from the list now.
+  const leave = (groupId) =>
+    leaveOrArchive(["groups", "leave", groupId], groupId).then(async (problem) => {
+      if (problem) return problem;
+      await wn.run(as("chats", "archive", groupId));
+      await refresh();
+      return null;
+    });
+
   /** Creates a group with `members` (npubs), tagged with `community`, and
    * reports who was not invited. */
   async function createChat(name, members, community) {
@@ -375,5 +402,10 @@ export function createSession(host, home, store, hooks) {
     decline,
     createChat,
     checkKey,
+    rename,
+    mute,
+    unmute,
+    archive,
+    leave,
   };
 }

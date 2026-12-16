@@ -23,6 +23,77 @@ const ui = {
     return h("div", { "data-testid": "message", "data-author": props.row.authorId, "data-day": String(props.day) }, props.row.content);
   },
 };
+// The `ui` kit: only the pieces the plugin's header actions use, so the rest
+// (Popover, Avatar, EmptyState, settings rows) keep their older-host fallbacks.
+function Menu(props) {
+  const [open, setOpen] = React.useState(false);
+  const item = (entry, index) => {
+    if (entry.kind === "separator") return h("hr", { key: index });
+    if (entry.kind === "submenu")
+      return h("div", { key: index, role: "group", "aria-label": entry.label }, entry.items.map(item));
+    return h(
+      "button",
+      {
+        key: index,
+        type: "button",
+        role: "menuitem",
+        disabled: !!entry.disabled,
+        onClick: () => {
+          setOpen(false);
+          entry.onSelect();
+        },
+      },
+      entry.label,
+    );
+  };
+  return h(
+    "span",
+    null,
+    h("button", { type: "button", "aria-label": props["aria-label"], onClick: () => setOpen(!open) }),
+    open && h("div", { role: "menu", "aria-label": props["aria-label"] }, props.items.map(item)),
+  );
+}
+function Dialog(props) {
+  return props.open
+    ? h("div", { role: "dialog", "aria-label": props.title }, h("h2", null, props.title), props.children, props.actions)
+    : null;
+}
+const kit = {
+  menuItemKinds: true,
+  Menu,
+  Dialog,
+  AlertDialog: (props) => h(Dialog, props),
+  Field: (props) => h("label", null, props.label, props.children, props.error && h("span", { role: "alert" }, props.error)),
+  Input: (props) =>
+    h("input", { value: props.value, maxLength: props.maxLength, onChange: (event) => props.onValueChange(event.target.value) }),
+  toast: (input) => toasts.push(input),
+};
+/** Messages the plugin showed in host toasts. */
+export const toasts = [];
+
+// Optional services: what the plugin handed each one.
+export const surfaces = { notifications: [], dockBadges: [], accountActions: [], notices: [], shortcuts: [], quickViews: [], searches: [] };
+const notifications = {
+  register: (category) => ({
+    // Buzz's NotificationService: submits only what is still eligible.
+    async submit(input) {
+      const eligible = input.eligible?.() ?? true;
+      if (eligible) surfaces.notifications.push({ category: category.id, ...input });
+      return eligible !== false;
+    },
+  }),
+  dockBadge: (badge) => (surfaces.dockBadges.push(badge), () => {}),
+  notifyWhileViewing: () => false,
+};
+const reflected = {
+  sidebarSections: { register: (section) => registerSection(section) },
+  ui: kit,
+  notifications,
+  accountActions: { register: (action) => surfaces.accountActions.push(action) },
+  notices: { show: (notice) => (surfaces.notices.push(notice), new Promise(() => {})) },
+  shortcuts: { register: (shortcut) => surfaces.shortcuts.push(shortcut) },
+};
+
 // panels.ui.Workspace: the tab frame; records its header identity.
 function Workspace(props) {
   last.workspace = props;
@@ -50,7 +121,12 @@ export const cleanups = [];
 const ctx = {
   react: React,
   host,
-  pages: { register: (page) => pages.push(page) },
+  pages: {
+    register: (page) => pages.push(page),
+    registerSearchSupplement: (supplement) => surfaces.searches.push(supplement),
+    registerQuickView: (view) => surfaces.quickViews.push(view),
+    openQuickView: () => {},
+  },
   relay: {
     snapshot: () => ({ status: "ready", viewer: VIEWER, origin: community, session: relaySession }),
     subscribe: (listener) => (relayListeners.add(listener), () => relayListeners.delete(listener)),
@@ -61,7 +137,7 @@ const ctx = {
   panels: { ui: { Workspace } },
   settingsCards: { register: (card) => cards.push(card) },
   effect: (fn) => cleanups.push(fn() ?? (() => {})),
-  reflect: { get: (name) => (name === "sidebarSections" ? { register: registerSection } : undefined) },
+  reflect: { get: (name) => reflected[name] },
 };
 
 // main's SidebarSectionsService.register checks (sidebar-sections-service.ts).

@@ -24,5 +24,31 @@ export function createPrefs(env) {
       globalThis.localStorage?.setItem(PREFS_KEY, JSON.stringify(prefs.get()));
     } catch {}
   };
-  return { PREFS_KEY, readPrefs, prefs, setPref };
+  // Chats muted on this device: group id -> until (ms), or 0 for always.
+  // wn keeps its own copy; this one lets the plugin's alerts stay quiet.
+  const MUTED_KEY = "marmot.chats:muted";
+  const mutedChats = createStore({
+    map: (() => {
+      try {
+        const saved = JSON.parse(globalThis.localStorage?.getItem(MUTED_KEY) ?? "{}");
+        return saved && typeof saved === "object" ? saved : {};
+      } catch {
+        return {};
+      }
+    })(),
+  });
+  const isMuted = (id) => {
+    const until = mutedChats.get().map[id];
+    return until === 0 || (typeof until === "number" && until > Date.now());
+  };
+  const setMuted = (id, until) => {
+    const next = { ...mutedChats.get().map };
+    if (until === null) delete next[id];
+    else next[id] = until;
+    mutedChats.set({ map: next });
+    try {
+      globalThis.localStorage?.setItem(MUTED_KEY, JSON.stringify(next));
+    } catch {}
+  };
+  return { PREFS_KEY, readPrefs, prefs, setPref, mutedChats, isMuted, setMuted };
 }

@@ -1,9 +1,9 @@
 // Invites and the message timeline, using Buzz's own message rows.
-import { STACK_SECONDS } from "../shared/constants.js";
+import { NEW_CHAT, STACK_SECONDS } from "../shared/constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createTimeline(env) {
-  const { React, h, ui, viewer, Button, subtle, danger } = env;
+  const { ctx, React, h, ui, viewer, pageTarget, Button, Loading, Confirm, subtle, danger } = env;
 
   // ---- conversation: Buzz's DM / group view ----------------------------------
 
@@ -11,12 +11,18 @@ export function createTimeline(env) {
   function Invite({ chat }) {
     const [busy, setBusy] = React.useState(null);
     const [error, setError] = React.useState(null);
+    const [asking, setAsking] = React.useState(false);
+    // The invite leaves the list, so the page moves on to New chat.
+    const decline = async () => {
+      const problem = env.session ? await env.session.decline(chat.id) : "Marmot is not ready yet.";
+      if (!problem) void ctx.navigation.open(pageTarget(NEW_CHAT));
+      return problem;
+    };
     const act = async (kind) => {
       setBusy(kind);
       setError(null);
-      const problem = env.session
-        ? await (kind === "accept" ? env.session.accept(chat.id) : env.session.decline(chat.id))
-        : "Not ready";
+      const problem =
+        kind === "decline" ? await decline() : env.session ? await env.session.accept(chat.id) : "Marmot is not ready yet.";
       setBusy(null);
       if (problem) setError(problem);
     };
@@ -50,8 +56,22 @@ export function createTimeline(env) {
         },
         "Accept",
       ),
-      h(Button, { disabled: !!busy, onClick: () => act("decline") }, "Decline"),
+      h(
+        Button,
+        { disabled: !!busy, onClick: () => (env.kit()?.Dialog ? setAsking(true) : act("decline")) },
+        "Decline",
+      ),
       error && h("p", { role: "alert", style: { ...danger, flexBasis: "100%" } }, error),
+      asking &&
+        h(Confirm, {
+          ask: {
+            title: "Decline this invite?",
+            description: "You won't join the chat, and someone has to invite you again.",
+            action: "Decline",
+            run: decline,
+          },
+          onClose: () => setAsking(false),
+        }),
     );
   }
 
@@ -105,12 +125,7 @@ export function createTimeline(env) {
           minHeight: "var(--space-4)",
         },
       }),
-      loading &&
-        h(
-          "p",
-          { role: "status", className: "text-body-sm", style: { ...subtle, textAlign: "center" } },
-          "Loading messages…",
-        ),
+      loading && h(Loading, { label: "Loading messages…", style: { textAlign: "center" } }),
       !loading &&
         !rows.length &&
         h("div", { style: { paddingBlock: "var(--space-panel-inset)" } }, empty),

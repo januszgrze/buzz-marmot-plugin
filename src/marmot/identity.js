@@ -32,6 +32,14 @@ export function createIdentity(env) {
     });
   }
 
+  /** Starts this identity's session again, as "Try again" does. */
+  function restartIdentity() {
+    session?.stop();
+    session = null;
+    sessionHome = null;
+    syncIdentity();
+  }
+
   ctx.effect(() => {
     syncIdentity();
     const unsubscribe = ctx.relay.subscribe(syncIdentity);
@@ -42,5 +50,5 @@ export function createIdentity(env) {
       sessionHome = null;
     };
   });
-  return { syncIdentity };
+  return { syncIdentity, restartIdentity };
 }
