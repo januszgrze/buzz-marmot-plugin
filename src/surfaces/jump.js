@@ -8,7 +8,8 @@ export function createJump(env) {
 
   const matching = (list, query) => {
     const wanted = query.trim().toLowerCase();
-    return wanted ? list.filter((item) => item.title.toLowerCase().includes(wanted)) : list;
+    const has = (text) => text.toLowerCase().includes(wanted);
+    return wanted ? list.filter((item) => has(item.title) || item.names.some(has)) : list;
   };
 
   ctx.pages.registerSearchSupplement?.({

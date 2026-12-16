@@ -3,7 +3,7 @@
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createEntries(env) {
-  const { ctx, store, prefs, mutedChats, isMuted, relaySession, emptyProfiles, activeCommunity, inView, buzzOf, chatTitle, avatarSrc } = env;
+  const { ctx, store, prefs, mutedChats, isMuted, relaySession, emptyProfiles, activeCommunity, inView, buzzOf, personName, chatTitle, avatarSrc } = env;
 
   const profilesNow = () => relaySession()?.profiles?.snapshot?.() ?? emptyProfiles;
 
@@ -16,12 +16,15 @@ export function createEntries(env) {
     const visible = (chat) => inView(chat, community, untagged);
     const invited = new Set(state.invites.map((invite) => invite.id));
     const entry = (chat, invite) => {
-      const first = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member))[0];
+      const people = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
+      const first = people[0];
       return {
         id: chat.id,
         chat,
         invite,
         title: chatTitle(state, chat, profiles),
+        // A group's title is its own name, so search also matches its members.
+        names: people.map((pubkey) => personName(profiles, pubkey)),
         unread: invite ? 0 : chat.unread,
         muted: isMuted(chat.id),
         src: first ? avatarSrc(relay, profiles.get(first)?.picture) : undefined,

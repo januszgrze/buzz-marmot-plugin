@@ -2806,7 +2806,7 @@ function createChatActions(env) {
 
 // src/surfaces/entries.js
 function createEntries(env) {
-  const { ctx, store, prefs, mutedChats, isMuted, relaySession, emptyProfiles, activeCommunity, inView, buzzOf, chatTitle, avatarSrc } = env;
+  const { ctx, store, prefs, mutedChats, isMuted, relaySession, emptyProfiles, activeCommunity, inView, buzzOf, personName, chatTitle, avatarSrc } = env;
   const profilesNow = () => relaySession()?.profiles?.snapshot?.() ?? emptyProfiles;
   function entries(state = store.get(), profiles = profilesNow()) {
     if (state.phase !== "ready") return [];
@@ -2816,12 +2816,15 @@ function createEntries(env) {
     const visible = (chat) => inView(chat, community, untagged);
     const invited = new Set(state.invites.map((invite) => invite.id));
     const entry = (chat, invite) => {
-      const first = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member))[0];
+      const people = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
+      const first = people[0];
       return {
         id: chat.id,
         chat,
         invite,
         title: chatTitle(state, chat, profiles),
+        // A group's title is its own name, so search also matches its members.
+        names: people.map((pubkey) => personName(profiles, pubkey)),
         unread: invite ? 0 : chat.unread,
         muted: isMuted(chat.id),
         src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0
@@ -2924,7 +2927,8 @@ function createJump(env) {
   const { ctx, React, h, kit, pageTarget, entries, subscribeEntries, Avatar, Badge, CountBadge, LockIcon, subtle } = env;
   const matching = (list, query) => {
     const wanted = query.trim().toLowerCase();
-    return wanted ? list.filter((item) => item.title.toLowerCase().includes(wanted)) : list;
+    const has = (text) => text.toLowerCase().includes(wanted);
+    return wanted ? list.filter((item) => has(item.title) || item.names.some(has)) : list;
   };
   ctx.pages.registerSearchSupplement?.({
     id: "chats",
