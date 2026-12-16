@@ -1,5 +1,6 @@
 // The conversation header's Members popover and chat menu, in Buzz's own
 // Popover, Menu, Dialog and AlertDialog. Hosts without them show neither.
+import { NEW_CHAT } from "../shared/constants.js";
 
 const MUTES = [
   { label: "For 1 hour", duration: "1h", ms: 3_600_000 },
@@ -10,7 +11,7 @@ const MUTES = [
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createChatActions(env) {
-  const { React, h, kit, store, Svg, Avatar, Button, mutedChats, isMuted, setMuted, copy, toast, danger } = env;
+  const { ctx, React, h, kit, store, pageTarget, Svg, Avatar, Button, mutedChats, isMuted, setMuted, copy, toast, danger } = env;
 
   const UsersIcon = () =>
     h(
@@ -149,6 +150,12 @@ export function createChatActions(env) {
       else if (done) toast(done);
     };
     const npub = store.get().account?.npub;
+    // The chat leaves the list, so the page moves on to New chat.
+    const away = (work) => async () => {
+      const problem = session() ? await work(session()) : "Marmot is not ready yet.";
+      if (!problem) void ctx.navigation.open(pageTarget(NEW_CHAT));
+      return problem;
+    };
     const muted = isMuted(chat.id);
     const muteItems = MUTES.map((mute) => ({
       label: mute.label,
@@ -189,7 +196,7 @@ export function createChatActions(env) {
       kinds && { kind: "separator" },
       !invited && {
         label: "Archive",
-        onSelect: () => void report(() => session()?.archive(chat.id) ?? "Marmot is not ready yet.", `Archived ${title}`),
+        onSelect: () => void report(away((it) => it.archive(chat.id)), `Archived ${title}`),
       },
       invited
         ? {
@@ -201,7 +208,7 @@ export function createChatActions(env) {
                 title: "Decline this invite?",
                 description: "You won't join the chat, and someone has to invite you again.",
                 action: "Decline",
-                run: () => session()?.decline(chat.id) ?? "Marmot is not ready yet.",
+                run: away((it) => it.decline(chat.id)),
               }),
           }
         : {
@@ -213,7 +220,7 @@ export function createChatActions(env) {
                 title: `Leave ${title}?`,
                 description: "You stop getting its messages, and someone has to invite you again.",
                 action: "Leave",
-                run: () => session()?.leave(chat.id) ?? "Marmot is not ready yet.",
+                run: away((it) => it.leave(chat.id)),
               }),
           },
     ].filter(Boolean);
