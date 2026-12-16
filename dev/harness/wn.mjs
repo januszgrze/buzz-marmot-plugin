@@ -1,8 +1,10 @@
 // Real `wn` processes: the host's `spawn` for the plugin, and CLI accounts
 // (the peer and Carol) on the other side of its chats.
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { CAROL_HOME, LOCAL_RELAY, PEER_HOME, expand } from "./config.mjs";
+import { existsSync, mkdirSync } from "node:fs";
+import { CAROL_HOME, HARNESS_ROOT, LOCAL_RELAY, PEER_HOME, VIEWER, expand } from "./config.mjs";
+
+const PLUGIN_HOME = `${expand(HARNESS_ROOT)}/${LOCAL_RELAY.replace(/^wss?:\/\//, "").replace(/:/g, "_")}/${VIEWER.slice(0, 16)}`;
 
 /** Every wn command line the plugin ran, for the end-of-run summary. */
 export const commands = [];
@@ -52,6 +54,10 @@ const wnIn = (dir, who) => (...args) => {
   return value.result;
 };
 export const peer = wnIn(PEER_HOME, "peer");
+/** The plugin's own wn home, read from outside the plugin. */
+export const pluginHome = wnIn(PLUGIN_HOME, "plugin home");
+/** Whether the plugin's home held accounts before this run. */
+export const reusedHome = existsSync(`${PLUGIN_HOME}/accounts`);
 export const carol = wnIn(CAROL_HOME, "carol");
 
 /** Starts the peer's daemon and account if needed; returns its account. */

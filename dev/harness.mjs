@@ -21,6 +21,7 @@ import { commands, ensurePeer } from "./harness/wn.mjs";
 import { checkSectionMenu, shownRow } from "./harness/sidebar.mjs";
 import { checkConversation } from "./harness/conversation.mjs";
 import { checkSurfaces } from "./harness/surfaces.mjs";
+import { checkAgentTools } from "./harness/agents.mjs";
 import { checkOtherCommunity, checkTaggedInvite, checkUntaggedInvite } from "./harness/community.mjs";
 import { checkUnread } from "./harness/unread.mjs";
 import { checkCarol, checkNewChat } from "./harness/new-chat.mjs";
@@ -49,6 +50,7 @@ try {
 
     const peerGroup = await checkTaggedInvite(bound);
     await checkConversation(peerGroup);
+    await checkAgentTools(peerGroup, bound);
     await checkSurfaces(peerGroup);
 
     log("New encrypted chat from the Encrypted section's action");

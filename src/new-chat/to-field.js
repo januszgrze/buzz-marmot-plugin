@@ -66,7 +66,7 @@ export function createToField(env) {
     }, [relay, query, open]);
     const picked = new Set(selected.map((person) => person.pubkey));
     const options = result.people.filter(
-      (person) => person.pubkey !== me && !picked.has(person.pubkey) && !person.isAgent,
+      (person) => person.pubkey !== me && !picked.has(person.pubkey),
     );
     const pick = (person) => {
       onChange([...selected, person]);

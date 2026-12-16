@@ -16,6 +16,11 @@ export const UNBOUND_BUZZ = "ef".repeat(32);
 export const CAROL_BUZZ = "c4".repeat(32);
 export const CAROL_HOME = `${home}/.buzz-marmot-dev/harness-carol-${Date.now()}`;
 export const BINDING_D = "marmot.chats:binding";
+export const AGENTS_D = "marmot.chats:agents";
+// A Buzz agent the viewer owns, as Buzz's agents service lists it.
+export const AGENT_BUZZ = "a9".repeat(32);
+// Another of the viewer's agents, which runs on another of their devices.
+export const AWAY_AGENT_BUZZ = "a8".repeat(32);
 export const LOCAL_RELAY = "ws://127.0.0.1:27777";
 // Community origins as stock Buzz's `ctx.relay.selected()` spells them, and
 // the tags the plugin writes for them.

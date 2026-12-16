@@ -12,7 +12,8 @@ export const HOME_ROOT = "~/.buzz-marmot";
 export const RELAY_SET = MARMOT_RELAYS.map((url) =>
   url.replace(/^wss?:\/\//, "").replace(/[^a-z0-9.-]+/gi, "_"),
 ).join("+");
-// Account keys live in the macOS login keychain, one service per home
+// Account keys live in the system keychain (the macOS login keychain, or the
+// Secret Service keyring on Linux), one service per home
 // (`buzz-marmot.<home id>`), so two Buzz identities never share an entry.
 export const KEYCHAIN_SERVICE_PREFIX = "buzz-marmot.";
 export const ENV = Object.freeze({
@@ -36,6 +37,8 @@ export const CHAT_KIND = 9;
 // Buzz's signer accepts plugin app data.
 export const BINDING_KIND = 30315;
 export const BINDING_D = "marmot.chats:binding";
+// One event per owner: the Marmot accounts of the agents they run.
+export const AGENTS_D = "marmot.chats:agents";
 export const DIRECTORY_LIMIT = 500;
 // A chat's Buzz community rides in its MLS group description (encrypted group
 // data, so invitees see it and Marmot relays do not), as one line:

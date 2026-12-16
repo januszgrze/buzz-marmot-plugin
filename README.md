@@ -17,6 +17,9 @@ Buzz's relay never sees chat contents.
 plugin/manifest.json   plugin id marmot.chats; one host grant: the "wn" program
 plugin/plugin.js       the built plugin (one ES module; generated, committed)
 src/                   the plugin's source, bundled by `npm run build` (esbuild)
+scripts/install-wn.sh  builds MDK's wn and wnd from source and installs them (macOS, Linux)
+scripts/marmot-agent.sh  encrypted chats from the command line, for agents outside Buzz
+docs/agent-setup-prompt.md  a prompt that has a coding agent install all of this for you
 dev/validate.mjs       manifest, bundle and source checks that mirror Buzz's installer rules
 dev/harness.mjs        runs plugin.js headlessly against real wn (jsdom + React)
 dev/harness/           the harness's Buzz stand-in, wn helpers and test groups
@@ -56,7 +59,8 @@ dev/strfry.conf        that relay's config
   **⌘⇧K** (Ctrl+Shift+K) opens a quick view to jump to one.
 - The **account menu** has **Marmot ID**, to see and copy your key.
 - If `wn` can't start, a Buzz notice says so, with **Try again**.
-- **Settings → Plugins → Encrypted chats** shows your Marmot ID and its status.
+- **Settings → Plugins → Encrypted chats** shows your Marmot ID and its status,
+  and lets your Buzz agents use encrypted chats (see [Agents](#agents)).
 
 All of it uses Buzz's own controls (menus, popovers, dialogs, settings rows,
 avatars, badges, empty and loading states, toasts) so it matches the rest of
@@ -68,39 +72,63 @@ service.
 
 ## Requirements
 
-- Buzz 1.0 desktop (macOS; other platforms are untested).
+- Buzz 1.0 desktop on macOS or Linux (Windows is untested).
+- On Linux, a running, unlocked Secret Service keyring (GNOME Keyring or
+  KWallet). Buzz itself needs one too, so a desktop session where Buzz signs in
+  already has it.
 - MDK's `wn` and `wnd` installed where Buzz can find them (see below).
 - Network access to the Marmot relay `wss://relay.us.whitenoise.chat`.
+
+## Quick setup with a coding agent
+
+If you use a coding agent (Claude Code, Codex, Cursor, …), paste it the prompt
+in [docs/agent-setup-prompt.md](docs/agent-setup-prompt.md): it checks your
+machine, builds `wn`, opens the plugin's install dialog in Buzz and verifies
+the result. The sections below are the same steps by hand.
 
 ## Install `wn` and `wnd` (build from source)
 
 MDK doesn't publish prebuilt binaries for this yet, so build them from source.
-Expect about 20 minutes and several GB of disk space during the build; you can
-delete the build folder afterwards.
+Expect about 15 minutes and 5 GB of disk space during the build.
 
-1. Install Rust with [rustup](https://rustup.rs). MDK pins its toolchain
-   (Rust 1.97.1 at the time of writing) in `rust-toolchain.toml`; rustup installs
-   it automatically when you build inside the checkout.
-2. Get MDK and install the Odin compiler its Markdown crate needs, with MDK's
-   own checksum-verifying script:
+**With the script** (macOS and Linux). From a clone of this repository:
+
+```sh
+sh scripts/install-wn.sh
+```
+
+It installs Rust with [rustup](https://rustup.rs) if `cargo` is missing, builds
+MDK at the commit this plugin is tested against in a temporary folder, and
+copies `wn` and `wnd` to `~/.local/bin`. `MDK_REF=<commit, tag or branch>`
+builds another MDK version and `PREFIX` installs elsewhere.
+
+It needs git, curl and a C toolchain first:
+
+| System | Command |
+| --- | --- |
+| Debian, Ubuntu | `sudo apt-get install -y build-essential git curl perl` |
+| Fedora | `sudo dnf install -y gcc make git curl perl` |
+| macOS | `xcode-select --install` |
+
+**By hand.**
+
+1. Install Rust with [rustup](https://rustup.rs). MDK pins its toolchain in
+   `rust-toolchain.toml`; rustup installs it automatically when you build
+   inside the checkout.
+2. Get MDK and build `wn` and `wnd`, using a throwaway target folder:
    ```sh
    git clone https://github.com/marmot-protocol/mdk.git
    cd mdk
-   bash scripts/install-odin.sh "$HOME/.local/share/mdk-odin"
-   export ODIN="$HOME/.local/share/mdk-odin/odin"
-   ```
-3. Build `wn` and `wnd`, using a throwaway target folder:
-   ```sh
    CARGO_TARGET_DIR=/tmp/wn-build cargo build --release -p wn-cli --bins --locked
    ```
-4. Copy both binaries where Buzz looks for programs (`~/.local/bin`, your login
-   shell's `PATH`, or Homebrew's `bin`):
+3. Copy both binaries where Buzz looks for programs (`~/.local/bin`, your login
+   shell's `PATH`, or on macOS Homebrew's `bin`):
    ```sh
    mkdir -p ~/.local/bin
    cp /tmp/wn-build/release/wn /tmp/wn-build/release/wnd ~/.local/bin/
    ```
    Keep them side by side: `wn daemon start` launches the `wnd` next to it.
-5. Reclaim the space: `rm -rf /tmp/wn-build` (and the `mdk` checkout if you
+4. Reclaim the space: `rm -rf /tmp/wn-build` (and the `mdk` checkout if you
    like).
 
 Check with `wn --version`. If MDK publishes a Homebrew formula
@@ -111,7 +139,7 @@ Check with `wn --version`. If MDK publishes a Homebrew formula
 Install it in every Buzz profile you want to use it with.
 
 **From GitHub, by link.** Open this link (for example with `open '…'` in a
-terminal on macOS):
+terminal on macOS, or `xdg-open '…'` on Linux):
 
 ```
 buzz://plugin-install?repository=https%3A%2F%2Fgithub.com%2Fjanuszgrze%2Fbuzz-marmot-plugin.git&ref=main&path=plugin
@@ -137,8 +165,10 @@ account.
 **A separate Marmot identity.** Each Buzz identity gets its own Marmot account,
 created automatically, with its own `wn` home folder under `~/.buzz-marmot/` and
 its own `wnd` daemon. `wnd` keeps running after Buzz quits, so you keep
-receiving. The Marmot private key is stored in the **macOS Keychain**
-(service `buzz-marmot.<id>`), created and read by `wnd`.
+receiving. The Marmot private key is stored in the system keychain (the
+**macOS Keychain**, or the **Secret Service keyring** on Linux; service
+`buzz-marmot.<id>`), created and read by `wnd`. Without a keyring the plugin
+says so and doesn't fall back to a key file.
 
 **Binding.** So that others can find you, the plugin publishes, signed by your
 Buzz key through Buzz's normal outbox, an addressable event naming your Marmot
@@ -175,6 +205,67 @@ Chats without that line (created by other Marmot apps such as White Noise, or
 by older versions of this plugin) are untagged. **… → Show untagged chats**
 lists untagged chats and chats tagged for other communities too.
 
+## Agents
+
+**Agents in Buzz.** Turn on **Let my agents use encrypted chats** in
+**Settings → Plugins → Encrypted chats** (off by default). Your Buzz agents
+then get four tools:
+
+| Tool | What it does |
+| --- | --- |
+| `marmot_chats_list` | The agent's own Marmot ID, its chats and its pending invitations |
+| `marmot_chat_accept` | Accepts one of its invitations |
+| `marmot_chat_read` | The latest messages of one of its chats (up to 200) |
+| `marmot_chat_send` | Sends a text message to one of its chats |
+
+**Every agent has its own Marmot account.** With the setting on, each agent
+you own that runs on this device gets a Marmot account in your wn home, next
+to yours, with its own key in the same keychain: existing agents when you turn
+the setting on, new ones when you create them. Until you turn it on, the plugin
+creates no agent accounts and publishes nothing about your agents. Turning it
+off again closes the tools and takes this device's agents off your published
+list; their accounts and keys stay on this device for the next time, and an
+agent that already published its own Marmot ID can still be invited, but can't
+read or answer. The list is per community, so turning the setting off takes
+effect in each community the next time you open it there. An agent's
+account names its Buzz agent in its profile (`buzz-agent:<key>`), so the
+plugin finds it again if its own settings are lost.
+
+- An agent is in a chat only once someone invites it: pick the agent in
+  **New chat**'s To field like a person. Its messages are its own, shown with
+  the agent's Buzz name, not yours. It can't read your chats unless it is a
+  member.
+- You publish your agents' Marmot IDs in one event signed by your Buzz key
+  (kind 30315, `d` = `marmot.chats:agents`), so others can invite an agent
+  before it has ever run. Other people's plugins accept that list only for
+  agents Buzz says you own. On its first tool call an agent also publishes the
+  usual binding under its own Buzz key, which outranks the list.
+- Agents can't create chats or change members. The agent's key lives on the
+  machine whose Buzz created the account, so an agent's encrypted chats work
+  only where that Buzz runs.
+- The decrypted text an agent reads goes to that agent's model provider like
+  the rest of its context.
+
+**Agents outside Buzz.** A coding agent or script gets its own Marmot account
+with `scripts/marmot-agent.sh`, which wraps `wn` with its own home
+(`~/.marmot-agent`) and prints JSON:
+
+```sh
+sh scripts/marmot-agent.sh setup              # once: daemon, account, prints its npub
+sh scripts/marmot-agent.sh invites            # after someone invites that npub from Buzz
+sh scripts/marmot-agent.sh accept <chat_id>
+sh scripts/marmot-agent.sh read <chat_id> 20
+sh scripts/marmot-agent.sh send <chat_id> "on it"
+sh scripts/marmot-agent.sh watch <chat_id>    # new messages as JSON lines
+```
+
+To reach it from Buzz, start a new encrypted chat and paste the agent's npub
+in **To:**. It can also start the chat itself:
+`BUZZ_COMMUNITY=wss://buzz.example.com sh scripts/marmot-agent.sh new "name" <your npub>`
+(the tag makes Buzz list the chat in that community). By default its key is a
+file readable only by you inside its home, for machines with no keyring;
+`WN_SECRET_STORE=keychain` uses the system keyring instead.
+
 ## Known limitations
 
 - **Forward re-sends as plain text.** Buzz's Forward action on an encrypted
@@ -189,7 +280,7 @@ lists untagged chats and chats tagged for other communities too.
   management yet.
 - One Marmot account per Buzz identity, created automatically; importing an
   existing key isn't supported.
-- macOS-focused (Keychain storage); other platforms are untested.
+- Tested on macOS and on Ubuntu with GNOME Keyring; Windows is untested.
 
 ## Development
 
@@ -241,7 +332,7 @@ The harness runs the real `plugin.js` with React 19 and jsdom taken from a
 installed (`BUZZ_APP`, default `../buzz-app` next to this repository), a mock
 plugin context whose `host.spawn` runs real `wn` processes, and headless CLI
 accounts as the other people in each chat. It never touches the public relay or
-the Keychain: it patches its copy of the plugin to a local strfry relay on
+the keychain: it patches its copy of the plugin to a local strfry relay on
 `ws://127.0.0.1:27777` (`dev/relay-up.sh`, Docker, image `dockurr/strfry`) and
 file-stored keys, with its homes under `~/.buzz-marmot-dev/`. It covers
 invites, live messages, unread state, community tagging, the To field's name
