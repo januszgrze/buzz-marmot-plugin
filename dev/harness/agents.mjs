@@ -148,6 +148,14 @@ export async function checkAgentTools(peerGroup, bound) {
   if (wakes.some((w) => w.key !== AGENT_BUZZ)) throw new Error(`another agent was woken: ${JSON.stringify(wakes)}`);
   if (wokenFor("You were invited", group).length !== 1) throw new Error("the invitation woke the agent again");
 
+  // Also exercise a Solo destination without losing the threaded checks above.
+  await agentTools.get("marmot_chats_list").call(client, { channel: "agent-solo-channel", topLevel: true }, {});
+  peer("messages", "send", "--group", group, "wake in Solo");
+  await waitFor("a wake in the agent's Solo chat", () => wakes.some((w) =>
+    w.key === AGENT_BUZZ && w.channel === "agent-solo-channel" && !w.root && w.topLevel === true && w.text.includes(group)), 60_000);
+  // Restore the thread for the remaining lifecycle checks.
+  await call("marmot_chats_list");
+
   // Off again: the tools close and the agent leaves the published list; its
   // account stays, and is listed again when the setting comes back on.
   await setAllowed(false);

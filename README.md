@@ -314,6 +314,7 @@ reload the window.
 
 ```sh
 npm install                              # esbuild, the only dependency
+npm test                                 # agent wake regression tests (no relay needed)
 npm run build                            # src/ → plugin/plugin.js
 node dev/validate.mjs                    # manifest, bundle and source checks
 ./dev/relay-up.sh && node dev/harness.mjs

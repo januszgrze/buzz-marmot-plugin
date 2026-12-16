@@ -103,6 +103,8 @@ const reflected = {
     find: (pubkey) => ownAgents.find((agent) => agent.pubkey === pubkey),
     supportsGuardedWake: true,
     wake: async (key, wake, options) => {
+      if (!wake.root && wake.channel !== "agent-solo-channel" && wake.topLevel !== true)
+        throw new Error("wake needs a root, a Solo chat, or topLevel: true");
       if (!options.current()) return { status: "dropped", reason: "stale" };
       wakes.push({ key, ...wake });
       return { status: "delivered" };
