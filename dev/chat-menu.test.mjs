@@ -1,0 +1,139 @@
+// Unit tests for the conversation header's chat menu: its items on hosts with
+// and without Buzz's `ui.Menu`, and the device state behind Mark as unread,
+// Close conversation and Copy link.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { kitItems, menuEntries, tidy } from "../src/conversation/menu-items.js";
+import { isClosed, shownUnread } from "../src/marmot/rows.js";
+import { chatLink } from "../src/shared/hooks.js";
+import { createPrefs } from "../src/shared/prefs.js";
+import { createStore } from "../src/shared/store.js";
+import { createAlerts } from "../src/surfaces/alerts.js";
+
+const GROUP = "ab".repeat(16);
+const noop = () => {};
+const items = [
+  { kind: "separator" },
+  { label: "View chat details", icon: "info", onSelect: noop },
+  false,
+  { kind: "separator" },
+  { kind: "separator" },
+  {
+    kind: "submenu",
+    label: "Mute",
+    icon: "bellOff",
+    items: [
+      { label: "For 1 hour", onSelect: noop },
+      { label: "Until I turn it back on", onSelect: noop },
+    ],
+  },
+  { label: "Leave chat…", icon: "logout", tone: "destructive", onSelect: noop },
+  { kind: "separator" },
+];
+
+test("tidy drops falsy items and stray separators", () => {
+  assert.deepEqual(
+    tidy(items).map((item) => item.label ?? item.kind),
+    ["View chat details", "separator", "Mute", "Leave chat…"],
+  );
+});
+
+test("kitItems strips icons and keeps kinds only where the host takes them", () => {
+  const kinds = kitItems(items, true);
+  assert.ok(kinds.every((item) => !("icon" in item)));
+  assert.deepEqual(kinds[2], {
+    kind: "submenu",
+    label: "Mute",
+    items: [
+      { label: "For 1 hour", onSelect: noop },
+      { label: "Until I turn it back on", onSelect: noop },
+    ],
+  });
+  const plain = kitItems(items, false);
+  assert.deepEqual(
+    plain.map((item) => item.label),
+    ["View chat details", "Mute", "Leave chat…"],
+  );
+  assert.ok(plain.every((item) => !item.kind));
+  assert.equal(plain[1].onSelect, items[5].items[1].onSelect);
+});
+
+test("menuEntries feeds openMenu, in Buzz's danger tone", () => {
+  const entries = menuEntries(items);
+  assert.deepEqual(entries[0], { kind: "item", label: "View chat details", icon: "info", disabled: undefined, tone: undefined, run: noop });
+  assert.deepEqual(entries[2], {
+    kind: "submenu",
+    label: "Mute",
+    icon: "bellOff",
+    items: [
+      { label: "For 1 hour", run: noop },
+      { label: "Until I turn it back on", run: noop },
+    ],
+  });
+  assert.equal(entries[3].tone, "danger");
+});
+
+test("a chat marked unread shows one unread until wn counts more", () => {
+  assert.equal(shownUnread({ id: GROUP, unread: 0 }, []), 0);
+  assert.equal(shownUnread({ id: GROUP, unread: 0 }, [GROUP]), 1);
+  assert.equal(shownUnread({ id: GROUP, unread: 4 }, [GROUP]), 4);
+});
+
+test("a closed chat comes back with its next activity", () => {
+  assert.equal(isClosed({ id: GROUP, at: 10 }, {}), false);
+  assert.equal(isClosed({ id: GROUP, at: 10 }, { [GROUP]: 10 }), true);
+  assert.equal(isClosed({ id: GROUP, at: 11 }, { [GROUP]: 10 }), false);
+});
+
+test("chatLink is a buzz://plugin link to the chat's page route", () => {
+  const href = chatLink(GROUP);
+  assert.match(href, /^buzz:\/\/plugin\/\?/);
+  const url = new URL(href);
+  assert.equal(url.hostname, "plugin");
+  assert.equal(url.pathname, "/");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { id: "marmot.chats", page: "chats", "route.chat": GROUP });
+});
+
+test("unread marks and closed chats persist on this device", (t) => {
+  const saved = new Map();
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
+  });
+  t.after(() => (before ? Object.defineProperty(globalThis, "localStorage", before) : delete globalThis.localStorage));
+  const first = createPrefs({});
+  first.setUnreadMark(GROUP, true);
+  first.setUnreadMark(GROUP, true);
+  first.setClosed(GROUP, 42);
+  const again = createPrefs({});
+  assert.deepEqual(again.prefs.get().unreadMarks, [GROUP]);
+  assert.deepEqual(again.prefs.get().closed, { [GROUP]: 42 });
+  again.setUnreadMark(GROUP, false);
+  again.setClosed(GROUP, null);
+  assert.deepEqual(createPrefs({}).prefs.get(), { ...again.prefs.get(), unreadMarks: [], closed: {} });
+});
+
+test("marking a chat unread raises no new-message alert", () => {
+  const submitted = [];
+  const store = createStore({ phase: "ready", chats: [{ id: GROUP, unread: 0, at: 1 }], invites: [] });
+  let marked = false;
+  const env = {
+    ctx: {
+      reflect: { get: () => ({ register: () => ({ submit: async (alert) => submitted.push(alert) }) }) },
+      effect: (start) => start(),
+    },
+    store,
+    isMuted: () => false,
+    pageTarget: (params) => params,
+    allEntries: (state) =>
+      state.chats.map((chat) => ({ id: chat.id, chat, title: "Chat", unread: shownUnread(chat, marked ? [chat.id] : []) })),
+  };
+  createAlerts(env);
+  store.set({ chats: [{ id: GROUP, unread: 0, at: 1 }] });
+  marked = true;
+  store.set({ chats: [{ id: GROUP, unread: 0, at: 1 }] });
+  assert.equal(submitted.length, 0);
+  store.set({ chats: [{ id: GROUP, unread: 1, at: 2 }] });
+  assert.equal(submitted.length, 1);
+});

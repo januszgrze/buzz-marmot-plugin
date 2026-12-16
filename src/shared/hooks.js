@@ -2,6 +2,10 @@
 import { writeClipboard, notify } from "./clipboard.js";
 import { HEX_KEY, PAGE_ID, PLUGIN_ID } from "./constants.js";
 
+/** Opens chat `id` on this page: Buzz checks `route.*` with the page's route validator. */
+export const chatLink = (id) =>
+  `buzz://plugin/?${new URLSearchParams({ id: PLUGIN_ID, page: PAGE_ID, "route.chat": id })}`;
+
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createHooks(env) {
   const { ctx, React, store, relaySession } = env;

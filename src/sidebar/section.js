@@ -1,5 +1,6 @@
 // The Encrypted messages sidebar section: rows, filters, "…" and + actions.
 import { HEX_KEY, NEW_CHAT } from "../shared/constants.js";
+import { isClosed, shownUnread } from "../marmot/rows.js";
 import { openMenu } from "./menu.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
@@ -79,9 +80,9 @@ export function createSection(env) {
       const profiles = profilesNow();
       const relay = relaySession();
       const ready = state.phase === "ready";
-      const { filter, sort, untagged } = prefs.get();
+      const { filter, sort, untagged, closed, unreadMarks } = prefs.get();
       const community = activeCommunity();
-      const key = [state.chats, state.invites, state.members, state.directory, profiles, ready, relay, filter, sort, untagged, community];
+      const key = [state.chats, state.invites, state.members, state.directory, profiles, ready, relay, filter, sort, untagged, closed, unreadMarks, community];
       if (key.every((value, index) => value === lastKey[index])) return rows;
       lastKey = key;
       const wanted = [];
@@ -92,22 +93,25 @@ export function createSection(env) {
             wanted.push(pubkey);
         const first = others.find((pubkey) => HEX_KEY.test(pubkey));
         const title = chatTitle(state, chat, profiles);
+        const unread = shownUnread(chat, unreadMarks);
         return {
           id: chat.id,
           label: title,
           icon: h(RowIcon, {
             name: title,
             src: first ? avatarSrc(relay, profiles.get(first)?.picture) : undefined,
-            unread: !cards && chat.unread > 0,
+            unread: !cards && unread > 0,
           }),
-          ...(cards && chat.unread > 0 && !extra ? { count: chat.unread } : {}),
+          ...(cards && unread > 0 && !extra ? { count: unread } : {}),
           ...extra,
         };
       };
       const visible = (chat) => inView(chat, community, untagged);
       const invites = state.invites.filter(visible);
       const invited = new Set(state.invites.map((invite) => invite.id));
-      const chats = state.chats.filter((chat) => !chat.pending && !invited.has(chat.id) && visible(chat));
+      const chats = state.chats.filter(
+        (chat) => !chat.pending && !invited.has(chat.id) && visible(chat) && !isClosed(chat, closed),
+      );
       const ordered = (list) =>
         sort === "alpha"
           ? list.sort((a, b) => a.label.localeCompare(b.label))
@@ -116,7 +120,7 @@ export function createSection(env) {
         ...ordered(invites.map((chat) => ({ ...row(chat, { status: "Invite" }), at: chat.at }))),
         ...ordered(
           chats
-            .filter((chat) => filter === "all" || chat.unread > 0)
+            .filter((chat) => filter === "all" || shownUnread(chat, unreadMarks) > 0)
             .map((chat) => ({ ...row(chat), at: chat.at })),
         ),
       ].map(({ at, ...shown }) => shown);

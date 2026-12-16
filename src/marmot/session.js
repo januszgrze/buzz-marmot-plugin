@@ -353,6 +353,7 @@ export function createSession(host, home, store, hooks) {
       if (!force) return;
       hold(groupId, null);
     }
+    hooks.read?.(groupId);
     set((s) => ({
       chats: s.chats.map((chat) => (chat.id === groupId && chat.unread ? { ...chat, unread: 0 } : chat)),
     }));

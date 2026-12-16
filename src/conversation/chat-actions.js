@@ -1,6 +1,11 @@
 // The conversation header's Members popover and chat menu, in Buzz's own
-// Popover, Menu, Dialog and AlertDialog. Hosts without them show neither.
+// Popover, Menu, Dialog and AlertDialog. Without Popover there is no Members
+// button; without Menu the chat menu is the plugin's own DOM menu.
 import { NEW_CHAT } from "../shared/constants.js";
+import { chatLink } from "../shared/hooks.js";
+import { shownUnread } from "../marmot/rows.js";
+import { openMenu } from "../sidebar/menu.js";
+import { kitItems, menuEntries } from "./menu-items.js";
 
 const MUTES = [
   { label: "For 1 hour", duration: "1h", ms: 3_600_000 },
@@ -11,7 +16,7 @@ const MUTES = [
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createChatActions(env) {
-  const { ctx, React, h, kit, store, pageTarget, Svg, Avatar, Button, mutedChats, isMuted, setMuted, copy, toast, danger } = env;
+  const { ctx, React, h, kit, store, prefs, setUnreadMark, setClosed, pageTarget, Svg, Avatar, Button, DotsIcon, toolbarLook, mutedChats, isMuted, setMuted, copy, toast, subtle, danger } = env;
 
   const UsersIcon = () =>
     h(
@@ -21,36 +26,89 @@ export function createChatActions(env) {
     );
 
   /** Everyone in the chat, as Buzz lists people. */
-  function MembersButton({ people, me }) {
-    const { Popover, IdentityRow } = kit() ?? {};
-    if (!Popover) return null;
-    const label = `Members (${people.length})`;
+  function MemberList({ people, me }) {
+    const { IdentityRow } = kit() ?? {};
     return h(
-      Popover,
-      { "aria-label": label, icon: h(UsersIcon), title: label, align: "end" },
-      h(
-        "ul",
-        { "aria-label": "Members", style: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--space-1)" } },
-        people.map((person) =>
-          h(
-            "li",
-            { key: person.id },
-            IdentityRow
-              ? h(IdentityRow, {
-                  pubkey: person.id,
-                  name: person.name,
-                  picture: person.src,
-                  detail: person.id === me ? "You" : undefined,
-                })
-              : h(
-                  "span",
-                  { className: "text-body-sm", style: { display: "flex", alignItems: "center", gap: "var(--space-2)" } },
-                  h(Avatar, { name: person.name, src: person.src, size: "small" }),
-                  person.id === me ? `${person.name} (you)` : person.name,
-                ),
-          ),
+      "ul",
+      { "aria-label": "Members", style: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--space-1)" } },
+      people.map((person) =>
+        h(
+          "li",
+          { key: person.id },
+          IdentityRow
+            ? h(IdentityRow, {
+                pubkey: person.id,
+                name: person.name,
+                picture: person.src,
+                detail: person.id === me ? "You" : undefined,
+              })
+            : h(
+                "span",
+                { className: "text-body-sm", style: { display: "flex", alignItems: "center", gap: "var(--space-2)" } },
+                h(Avatar, { name: person.name, src: person.src, size: "small" }),
+                person.id === me ? `${person.name} (you)` : person.name,
+              ),
         ),
       ),
+    );
+  }
+
+  function MembersButton({ people, me }) {
+    const Popover = kit()?.Popover;
+    if (!Popover) return null;
+    const label = `Members (${people.length})`;
+    return h(Popover, { "aria-label": label, icon: h(UsersIcon), title: label, align: "end" }, h(MemberList, { people, me }));
+  }
+
+  /** View chat details: who is in it and where it lives, in Buzz's Dialog. */
+  function Details({ chat, title, people, me, onClose }) {
+    const Dialog = kit()?.Dialog;
+    if (!Dialog) return null;
+    const heading = { margin: 0, ...subtle };
+    return h(
+      Dialog,
+      {
+        open: true,
+        onOpenChange: (open) => !open && onClose(),
+        title,
+        description: "End-to-end encrypted with Marmot: only the people in it can read its messages.",
+        actions: h(Button, { variant: "prominent", onClick: onClose }, "Done"),
+      },
+      h(
+        "div",
+        { className: "text-body-sm", style: { display: "grid", gap: "var(--space-3)" } },
+        chat.community &&
+          h(
+            "p",
+            { style: { margin: 0 } },
+            h("span", { style: subtle }, "Community: "),
+            chat.community.replace(/^wss?:\/\//, ""),
+          ),
+        h("h3", { className: "text-label", style: heading }, `Members (${people.length})`),
+        h(MemberList, { people, me }),
+      ),
+    );
+  }
+
+  /** Buzz's menu markup on hosts without `ui.Menu`. */
+  function FallbackMenu({ items, title }) {
+    const wrap = React.useRef(null);
+    const close = React.useRef(null);
+    const button = () => wrap.current?.querySelector("button");
+    React.useLayoutEffect(() => toolbarLook(button()));
+    React.useEffect(() => () => close.current?.(false), []);
+    const toggle = () => {
+      if (close.current) return close.current(true);
+      const anchor = button();
+      if (anchor)
+        close.current = openMenu(anchor, title, menuEntries(items), () => {
+          close.current = null;
+        });
+    };
+    return h(
+      "span",
+      { ref: wrap, style: { display: "inline-flex" } },
+      h(Button, { variant: "ghost", "aria-label": `${title} options`, title: "Chat options", onClick: toggle, children: h(DotsIcon) }),
     );
   }
 
@@ -77,7 +135,7 @@ export function createChatActions(env) {
         React.Fragment,
         null,
         h(Button, { onClick: onClose, disabled: pending }, "Cancel"),
-        h(Button, { variant: "destructive", loading: pending, onClick: () => void run() }, ask.action),
+        h(Button, { variant: ask.variant ?? "destructive", loading: pending, onClick: () => void run() }, ask.action),
       ),
     };
     const body = error && h("p", { role: "alert", className: "text-body-sm", style: danger }, error);
@@ -136,14 +194,13 @@ export function createChatActions(env) {
     );
   }
 
-  /** The header's chat menu: read state, mute, rename, archive, leave. */
-  function ChatMenu({ chat, title, invited }) {
+  /** The header's chat menu, after Buzz's conversation menu: details, mute,
+   * read state, link, rename, close, hide, leave. */
+  function ChatMenu({ chat, title, invited, people, me }) {
     const ui = kit();
-    const Menu = ui?.Menu;
     React.useSyncExternalStore(mutedChats.subscribe, mutedChats.get);
+    const { unreadMarks } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const [dialog, setDialog] = React.useState(null);
-    if (!Menu) return null;
-    const kinds = ui.menuItemKinds === true;
     const session = () => env.session;
     const report = async (work, done) => {
       const problem = await work();
@@ -151,13 +208,13 @@ export function createChatActions(env) {
       else if (done) toast(done);
     };
     const npub = store.get().account?.npub;
+    const leavePage = () => void ctx.navigation.open(pageTarget(NEW_CHAT));
     // The chat leaves the list, so the page moves on to New chat.
     const away = (work) => async () => {
       const problem = session() ? await work(session()) : "Marmot is not ready yet.";
-      if (!problem) void ctx.navigation.open(pageTarget(NEW_CHAT));
+      if (!problem) leavePage();
       return problem;
     };
-    const muted = isMuted(chat.id);
     const muteItems = MUTES.map((mute) => ({
       label: mute.label,
       onSelect: () =>
@@ -167,16 +224,15 @@ export function createChatActions(env) {
           return problem;
         }, `Muted ${title}`),
     }));
+    const confirm = (ask) => () => setDialog({ kind: "confirm", ...ask });
     const items = [
-      !invited && {
-        label: "Mark as read",
-        disabled: !chat.unread,
-        onSelect: () => void session()?.markRead(chat.id, true),
-      },
+      { label: "View chat details", icon: "info", onSelect: () => setDialog({ kind: "details" }) },
+      { kind: "separator" },
       !invited &&
-        (muted
+        (isMuted(chat.id)
           ? {
-              label: "Unmute notifications",
+              label: "Unmute",
+              icon: "bell",
               onSelect: () =>
                 void report(async () => {
                   const problem = session() ? await session().unmute(chat.id) : "Marmot is not ready yet.";
@@ -184,60 +240,84 @@ export function createChatActions(env) {
                   return problem;
                 }, `Unmuted ${title}`),
             }
-          : kinds
-            ? { kind: "submenu", label: "Mute notifications", items: muteItems }
-            : { ...muteItems[3], label: "Mute notifications" }),
-      !invited && { label: "Rename…", onSelect: () => setDialog({ kind: "rename" }) },
-      kinds && { kind: "separator" },
+          : { kind: "submenu", label: "Mute", icon: "bellOff", items: muteItems }),
+      !invited &&
+        (shownUnread(chat, unreadMarks)
+          ? { label: "Mark as read", icon: "mailOpened", onSelect: () => void session()?.markRead(chat.id) }
+          : { label: "Mark as unread", icon: "mail", onSelect: () => setUnreadMark(chat.id, true) }),
+      {
+        label: "Copy link",
+        icon: "link",
+        onSelect: () => void copy(chatLink(chat.id), "Link copied").catch(() => toast("Couldn't copy the link.", "error")),
+      },
+      !invited && { label: "Rename…", icon: "pencil", onSelect: () => setDialog({ kind: "rename" }) },
       {
         label: "Copy my Marmot ID",
+        icon: "copy",
         disabled: !npub,
         onSelect: () => void copy(npub, "Copied your Marmot ID").catch(() => {}),
       },
-      kinds && { kind: "separator" },
       !invited && {
-        label: "Archive",
-        onSelect: () => void report(away((it) => it.archive(chat.id)), `Archived ${title}`),
+        label: "Close conversation",
+        icon: "x",
+        onSelect: () => {
+          setClosed(chat.id, chat.at);
+          leavePage();
+        },
+      },
+      { kind: "separator" },
+      !invited && {
+        label: "Hide conversation…",
+        icon: "eyeOff",
+        onSelect: confirm({
+          title: `Hide ${title}?`,
+          description: "It leaves your sidebar and search on this device. Messages and membership are kept, and new messages don't bring it back.",
+          action: "Hide",
+          variant: "prominent",
+          run: away((it) => it.archive(chat.id)),
+        }),
       },
       invited
         ? {
             label: "Decline invite…",
+            icon: "logout",
             tone: "destructive",
-            onSelect: () =>
-              setDialog({
-                kind: "confirm",
-                title: "Decline this invite?",
-                description: "You won't join the chat, and someone has to invite you again.",
-                action: "Decline",
-                run: away((it) => it.decline(chat.id)),
-              }),
+            onSelect: confirm({
+              title: "Decline this invite?",
+              description: "You won't join the chat, and someone has to invite you again.",
+              action: "Decline",
+              run: away((it) => it.decline(chat.id)),
+            }),
           }
         : {
             label: "Leave chat…",
+            icon: "logout",
             tone: "destructive",
-            onSelect: () =>
-              setDialog({
-                kind: "confirm",
-                title: `Leave ${title}?`,
-                description: "You stop getting its messages, and someone has to invite you again.",
-                action: "Leave",
-                run: away(async (it) => {
-                  const problem = await it.leave(chat.id);
-                  if (problem?.includes("deplete group admins"))
-                    return "You're this chat's only admin, so you can't leave it yet.";
-                  if (problem?.includes("admin_policy"))
-                    return "You're an admin of this chat, so you can't leave it yet.";
-                  return problem;
-                }),
+            onSelect: confirm({
+              title: `Leave ${title}?`,
+              description: "You stop getting its messages, and someone has to invite you again.",
+              action: "Leave",
+              run: away(async (it) => {
+                const problem = await it.leave(chat.id);
+                if (problem?.includes("deplete group admins"))
+                  return "You're this chat's only admin, so you can't leave it yet.";
+                if (problem?.includes("admin_policy"))
+                  return "You're an admin of this chat, so you can't leave it yet.";
+                return problem;
               }),
+            }),
           },
-    ].filter(Boolean);
+    ];
+    const close = () => setDialog(null);
     return h(
       React.Fragment,
       null,
-      h(Menu, { items, "aria-label": `${title} options`, align: "end", tooltip: "Chat options" }),
-      dialog?.kind === "rename" && h(Rename, { chat, title, onClose: () => setDialog(null) }),
-      dialog?.kind === "confirm" && h(Confirm, { ask: dialog, onClose: () => setDialog(null) }),
+      ui?.Menu
+        ? h(ui.Menu, { items: kitItems(items, ui.menuItemKinds === true), "aria-label": `${title} options`, align: "end", tooltip: "Chat options" })
+        : h(FallbackMenu, { items, title }),
+      dialog?.kind === "details" && h(Details, { chat, title, people, me, onClose: close }),
+      dialog?.kind === "rename" && h(Rename, { chat, title, onClose: close }),
+      dialog?.kind === "confirm" && h(Confirm, { ask: dialog, onClose: close }),
     );
   }
   return { MembersButton, ChatMenu, Confirm, UsersIcon };

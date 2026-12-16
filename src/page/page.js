@@ -9,7 +9,7 @@ const lockSvg =
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createPage(env) {
-  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, useStore, useRelaySession, EmptyState, CountBadge, rootStyle, Status, NewChat, Conversation, entries, subscribeEntries, unreadCount } = env;
+  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, setClosed, useStore, useRelaySession, EmptyState, CountBadge, rootStyle, Status, NewChat, Conversation, entries, subscribeEntries, unreadCount } = env;
 
   function MarmotPage({ navigation }) {
     const state = useStore();
@@ -25,8 +25,10 @@ export function createPage(env) {
       : null;
     const hidden = !!chat && !inView(chat, community, untagged);
     React.useEffect(() => {
-      if (routeChat && !hidden) void env.session?.openChat(routeChat);
-      else env.session?.closeChat();
+      if (routeChat && !hidden) {
+        setClosed(routeChat, null);
+        void env.session?.openChat(routeChat);
+      } else env.session?.closeChat();
     }, [routeChat, navigation?.entryId, state.phase, hidden]);
     // Leaving the page stops reading the chat; returning to the window reads it.
     React.useEffect(() => () => env.session?.closeChat(), []);

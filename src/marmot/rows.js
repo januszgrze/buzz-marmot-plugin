@@ -24,6 +24,13 @@ export function chatRow(chat) {
   };
 }
 
+/** wn's unread count, or 1 for a chat marked unread on this device: wn's read
+ * marker only moves forward. */
+export const shownUnread = (chat, marks) => chat.unread || (marks.includes(chat.id) ? 1 : 0);
+
+/** Out of the sidebar until its next activity, as Buzz closes a DM. */
+export const isClosed = (chat, closed) => typeof closed[chat.id] === "number" && chat.at <= closed[chat.id];
+
 /** A wn message: a raw record (`messages list`/`subscribe`) or a timeline row
  * (`messages timeline list`), which adds the reply preview and reactions. */
 export function messageRow(message) {

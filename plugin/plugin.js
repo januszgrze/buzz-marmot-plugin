@@ -96,6 +96,8 @@ function chatRow(chat) {
     pending: !!chat.pending_confirmation
   };
 }
+var shownUnread = (chat, marks) => chat.unread || (marks.includes(chat.id) ? 1 : 0);
+var isClosed = (chat, closed) => typeof closed[chat.id] === "number" && chat.at <= closed[chat.id];
 function messageRow(message) {
   const preview = message.reply_preview;
   return {
@@ -550,6 +552,7 @@ function createSession(host, home, store, hooks) {
       if (!force) return;
       hold(groupId, null);
     }
+    hooks.read?.(groupId);
     set((s) => ({
       chats: s.chats.map((chat) => chat.id === groupId && chat.unread ? { ...chat, unread: 0 } : chat)
     }));
@@ -1755,7 +1758,7 @@ function createConversation(env) {
             null,
             h(MembersButton, { people, me }),
             h(InfoButton, { relay }),
-            h(ChatMenu, { chat, title, invited })
+            h(ChatMenu, { chat, title, invited, people, me })
           ),
           items: [
             {
@@ -1774,7 +1777,7 @@ function createConversation(env) {
 
 // src/conversation/header.js
 function createHeader(env) {
-  const { React, h, ui, kit, Svg, AvatarStack, Badge, Button, subtle } = env;
+  const { React, h, ui, kit, Svg, AvatarStack, Badge, Button, toolbarLook, subtle } = env;
   function Identity({ title, people }) {
     return h(
       "span",
@@ -1873,9 +1876,7 @@ function createHeader(env) {
     React.useLayoutEffect(() => {
       const control = button();
       if (!control) return;
-      control.setAttribute("data-icon-variant", "ghost");
-      control.setAttribute("data-icon-size", "toolbar");
-      control.setAttribute("data-icon-shape", "control");
+      toolbarLook(control);
       control.setAttribute("aria-haspopup", "dialog");
       control.setAttribute("aria-expanded", String(open && !closing));
     });
@@ -2011,6 +2012,7 @@ function notify(kit, message, tone = "success") {
 }
 
 // src/shared/hooks.js
+var chatLink = (id) => `buzz://plugin/?${new URLSearchParams({ id: PLUGIN_ID, page: PAGE_ID, "route.chat": id })}`;
 function createHooks(env) {
   const { ctx, React, store, relaySession } = env;
   const useStore = () => React.useSyncExternalStore(store.subscribe, store.get);
@@ -2059,7 +2061,7 @@ function createHost(env) {
 
 // src/marmot/identity.js
 function createIdentity(env) {
-  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory, boundAccount, accountsOf, setAccounts } = env;
+  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory, boundAccount, accountsOf, setAccounts, setUnreadMark } = env;
   let session = null;
   let sessionHome = null;
   Object.defineProperty(env, "session", { get: () => session, enumerable: true });
@@ -2087,7 +2089,8 @@ function createIdentity(env) {
       },
       author(from) {
         if (from && !store.get().directory[from]) void loadDirectory();
-      }
+      },
+      read: (groupId) => setUnreadMark(groupId, false)
     });
   }
   function restartIdentity() {
@@ -2258,7 +2261,7 @@ var lockSvg = "data:image/svg+xml," + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
 );
 function createPage(env) {
-  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, useStore, useRelaySession, EmptyState, CountBadge, rootStyle, Status, NewChat, Conversation, entries, subscribeEntries, unreadCount } = env;
+  const { ctx, React, h, sidebarSections, activeCommunity, inView, prefs, setClosed, useStore, useRelaySession, EmptyState, CountBadge, rootStyle, Status, NewChat, Conversation, entries, subscribeEntries, unreadCount } = env;
   function MarmotPage({ navigation }) {
     const state = useStore();
     const relay = useRelaySession();
@@ -2269,8 +2272,10 @@ function createPage(env) {
     const chat = routeChat ? state.chats.find((c) => c.id === routeChat) ?? state.invites.find((c) => c.id === routeChat) : null;
     const hidden = !!chat && !inView(chat, community, untagged);
     React.useEffect(() => {
-      if (routeChat && !hidden) void env.session?.openChat(routeChat);
-      else env.session?.closeChat();
+      if (routeChat && !hidden) {
+        setClosed(routeChat, null);
+        void env.session?.openChat(routeChat);
+      } else env.session?.closeChat();
     }, [routeChat, navigation?.entryId, state.phase, hidden]);
     React.useEffect(() => () => env.session?.closeChat(), []);
     React.useEffect(() => {
@@ -2347,10 +2352,14 @@ function createPrefs(env) {
         agentsOwners: Array.isArray(saved.agentsOwners) ? saved.agentsOwners.filter((key) => typeof key === "string") : [],
         // Per Buzz identity: which Marmot account in its wn home is its own,
         // and the account of each of its agents (agent Buzz pubkey -> { id, npub }).
-        accounts: saved.accounts && typeof saved.accounts === "object" ? saved.accounts : {}
+        accounts: saved.accounts && typeof saved.accounts === "object" ? saved.accounts : {},
+        // Chats closed here: group id -> the activity time they were closed at.
+        closed: saved.closed && typeof saved.closed === "object" ? saved.closed : {},
+        // Chats marked unread here, until they are next read.
+        unreadMarks: Array.isArray(saved.unreadMarks) ? saved.unreadMarks.filter((id) => typeof id === "string") : []
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [], accounts: {} };
+      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [], accounts: {}, closed: {}, unreadMarks: [] };
     }
   };
   const prefs = createStore(readPrefs());
@@ -2370,6 +2379,16 @@ function createPrefs(env) {
   const accountsOf = (owner) => prefs.get().accounts[owner] ?? {};
   const setAccounts = (owner, patch) => {
     if (owner) setPref({ accounts: { ...prefs.get().accounts, [owner]: { ...accountsOf(owner), ...patch } } });
+  };
+  const setUnreadMark = (id, on) => {
+    const marks = prefs.get().unreadMarks;
+    if (marks.includes(id) === on) return;
+    setPref({ unreadMarks: on ? [...marks, id] : marks.filter((mark) => mark !== id) });
+  };
+  const setClosed = (id, at) => {
+    const { [id]: was, ...rest } = prefs.get().closed;
+    if (at === null && was === void 0) return;
+    setPref({ closed: at === null ? rest : { ...rest, [id]: at } });
   };
   const MUTED_KEY = "marmot.chats:muted";
   const mutedChats = createStore({
@@ -2396,7 +2415,7 @@ function createPrefs(env) {
     } catch {
     }
   };
-  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, accountsOf, setAccounts, mutedChats, isMuted, setMuted };
+  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, accountsOf, setAccounts, setUnreadMark, setClosed, mutedChats, isMuted, setMuted };
 }
 
 // src/people/resolve.js
@@ -2511,6 +2530,28 @@ var MENU_GLYPHS = {
     "M6.5 7.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0",
     "M3 6v5.172a2 2 0 0 0 .586 1.414l7.71 7.71a2.41 2.41 0 0 0 3.408 0l5.592 -5.592a2.41 2.41 0 0 0 0 -3.408l-7.71 -7.71a2 2 0 0 0 -1.414 -.586h-5.172a3 3 0 0 0 -3 3z"
   ],
+  info: ["M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M12 9h.01", "M11 12h1v4h1"],
+  bell: ["M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6", "M9 17v1a3 3 0 0 0 6 0v-1"],
+  bellOff: [
+    "M9.346 5.353c.21 -.129 .428 -.246 .654 -.353a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3m-1 3h-13a4 4 0 0 0 2 -3v-3a6.996 6.996 0 0 1 1.273 -3.707",
+    "M9 17v1a3 3 0 0 0 6 0v-1",
+    "M3 3l18 18"
+  ],
+  mail: ["M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10z", "M3 7l9 6l9 -6"],
+  mailOpened: ["M3 9l9 6l9 -6l-9 -6l-9 6", "M21 9v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10", "M3 19l6 -6", "M15 13l6 6"],
+  link: [
+    "M9 15l6 -6",
+    "M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464",
+    "M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463"
+  ],
+  pencil: ["M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4", "M13.5 6.5l4 4"],
+  x: ["M18 6l-12 12", "M6 6l12 12"],
+  eyeOff: [
+    "M10.585 10.587a2 2 0 0 0 2.829 2.828",
+    "M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87",
+    "M3 3l18 18"
+  ],
+  logout: ["M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2", "M9 12h12l-3 -3", "M18 15l3 -3"],
   next: ["M9 6l6 6l-6 6"],
   check: ["M5 12l5 5l10 -10"]
 };
@@ -2591,11 +2632,12 @@ function openMenu(anchor, title, entries, onClosed) {
     layers.push(entry);
     return entry;
   };
-  const item = (into, { role = "menuitem", icon, text, disabled, checked, trailing }) => {
+  const item = (into, { role = "menuitem", icon, text, disabled, checked, trailing, tone }) => {
     const el = doc.createElement("div");
     el.className = "buzz-menu-item";
     el.setAttribute("role", role);
     el.tabIndex = -1;
+    if (tone) el.setAttribute("data-tone", tone);
     if (disabled) {
       el.setAttribute("data-disabled", "");
       el.setAttribute("aria-disabled", "true");
@@ -2617,7 +2659,8 @@ function openMenu(anchor, title, entries, onClosed) {
       indicator.append(glyph(doc, "check", 16));
       el.append(choice, indicator);
     } else {
-      el.append(iconEl, text);
+      if (icon) el.append(iconEl);
+      el.append(text);
       if (trailing) el.append(trailing);
     }
     el.addEventListener("pointermove", () => {
@@ -2642,7 +2685,14 @@ function openMenu(anchor, title, entries, onClosed) {
       trigger.setAttribute("data-popup-open", "");
       trigger.setAttribute("aria-expanded", "true");
       const submenu = layer("right", trigger.getBoundingClientRect(), `${entry.label} ${title}`, (into) => {
-        for (const choice of entry.choices) {
+        for (const action of entry.items ?? []) {
+          const el = item(into, { text: action.label });
+          el.addEventListener("click", () => {
+            close(true);
+            action.run();
+          });
+        }
+        for (const choice of entry.choices ?? []) {
           const el = item(into, { role: "menuitemradio", icon: choice.icon, text: choice.label, checked: choice.value === entry.value });
           el.addEventListener("click", () => {
             entry.change(choice.value);
@@ -2728,7 +2778,7 @@ function openMenu(anchor, title, entries, onClosed) {
         into.popup.append(line);
         continue;
       }
-      if (entry.kind === "choices") {
+      if (entry.kind === "choices" || entry.kind === "submenu") {
         const arrow = doc.createElement("span");
         arrow.className = "buzz-menu-submenu-arrow";
         arrow.append(glyph(doc, "next", 14));
@@ -2748,7 +2798,7 @@ function openMenu(anchor, title, entries, onClosed) {
         });
         continue;
       }
-      const el = item(into, { icon: entry.icon, text: entry.label, disabled: entry.disabled });
+      const el = item(into, { icon: entry.icon, text: entry.label, disabled: entry.disabled, tone: entry.tone });
       el.addEventListener("pointerenter", () => closeSub(false));
       el.addEventListener("click", () => {
         if (entry.disabled) return;
@@ -2863,9 +2913,9 @@ function createSection(env) {
       const profiles = profilesNow();
       const relay = relaySession();
       const ready = state.phase === "ready";
-      const { filter, sort, untagged } = prefs.get();
+      const { filter, sort, untagged, closed, unreadMarks } = prefs.get();
       const community = activeCommunity();
-      const key = [state.chats, state.invites, state.members, state.directory, profiles, ready, relay, filter, sort, untagged, community];
+      const key = [state.chats, state.invites, state.members, state.directory, profiles, ready, relay, filter, sort, untagged, closed, unreadMarks, community];
       if (key.every((value, index) => value === lastKey[index])) return rows;
       lastKey = key;
       const wanted = [];
@@ -2876,27 +2926,30 @@ function createSection(env) {
             wanted.push(pubkey);
         const first = others.find((pubkey) => HEX_KEY.test(pubkey));
         const title = chatTitle(state, chat, profiles);
+        const unread = shownUnread(chat, unreadMarks);
         return {
           id: chat.id,
           label: title,
           icon: h(RowIcon, {
             name: title,
             src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0,
-            unread: !cards && chat.unread > 0
+            unread: !cards && unread > 0
           }),
-          ...cards && chat.unread > 0 && !extra ? { count: chat.unread } : {},
+          ...cards && unread > 0 && !extra ? { count: unread } : {},
           ...extra
         };
       };
       const visible = (chat) => inView(chat, community, untagged);
       const invites = state.invites.filter(visible);
       const invited = new Set(state.invites.map((invite) => invite.id));
-      const chats = state.chats.filter((chat) => !chat.pending && !invited.has(chat.id) && visible(chat));
+      const chats = state.chats.filter(
+        (chat) => !chat.pending && !invited.has(chat.id) && visible(chat) && !isClosed(chat, closed)
+      );
       const ordered = (list) => sort === "alpha" ? list.sort((a, b) => a.label.localeCompare(b.label)) : list.sort((a, b) => (b.at || 0) - (a.at || 0));
       rows = [
         ...ordered(invites.map((chat) => ({ ...row(chat, { status: "Invite" }), at: chat.at }))),
         ...ordered(
-          chats.filter((chat) => filter === "all" || chat.unread > 0).map((chat) => ({ ...row(chat), at: chat.at }))
+          chats.filter((chat) => filter === "all" || shownUnread(chat, unreadMarks) > 0).map((chat) => ({ ...row(chat), at: chat.at }))
         )
       ].map(({ at, ...shown }) => shown);
       if (!invites.length && !chats.length)
@@ -3617,6 +3670,36 @@ function createWorking(env) {
   return { Working, workingText };
 }
 
+// src/conversation/menu-items.js
+function tidy(items) {
+  const out = [];
+  for (const item of items) {
+    if (!item) continue;
+    if (item.kind === "separator" && (!out.length || out.at(-1).kind === "separator")) continue;
+    out.push(item);
+  }
+  if (out.at(-1)?.kind === "separator") out.pop();
+  return out;
+}
+function kitItems(items, kinds) {
+  const plain = ({ icon, ...item }) => item;
+  return tidy(items).flatMap((item) => {
+    if (item.kind === "separator") return kinds ? [item] : [];
+    if (item.kind === "submenu")
+      return kinds ? [{ ...plain(item), items: item.items.map(plain) }] : [{ ...plain(item.items.at(-1)), label: item.label }];
+    return [plain(item)];
+  });
+}
+function menuEntries(items) {
+  return tidy(items).map((item) => {
+    if (item.kind === "separator") return item;
+    if (item.kind === "submenu")
+      return { kind: "submenu", label: item.label, icon: item.icon, items: item.items.map((it) => ({ label: it.label, run: it.onSelect })) };
+    const tone = item.tone === "destructive" ? "danger" : void 0;
+    return { kind: "item", label: item.label, icon: item.icon, disabled: item.disabled, tone, run: item.onSelect };
+  });
+}
+
 // src/conversation/chat-actions.js
 var MUTES = [
   { label: "For 1 hour", duration: "1h", ms: 36e5 },
@@ -3625,40 +3708,87 @@ var MUTES = [
   { label: "Until I turn it back on", duration: "forever", ms: 0 }
 ];
 function createChatActions(env) {
-  const { ctx, React, h, kit, store, pageTarget, Svg, Avatar, Button, mutedChats, isMuted, setMuted, copy, toast, danger } = env;
+  const { ctx, React, h, kit, store, prefs, setUnreadMark, setClosed, pageTarget, Svg, Avatar, Button, DotsIcon, toolbarLook, mutedChats, isMuted, setMuted, copy, toast, subtle, danger } = env;
   const UsersIcon = () => h(
     Svg,
     { size: 16 },
     h("path", { d: "M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2M16 3.13a4 4 0 0 1 0 7.75M21 21v-2a4 4 0 0 0 -3 -3.85" })
   );
-  function MembersButton({ people, me }) {
-    const { Popover, IdentityRow } = kit() ?? {};
-    if (!Popover) return null;
-    const label = `Members (${people.length})`;
+  function MemberList({ people, me }) {
+    const { IdentityRow } = kit() ?? {};
     return h(
-      Popover,
-      { "aria-label": label, icon: h(UsersIcon), title: label, align: "end" },
-      h(
-        "ul",
-        { "aria-label": "Members", style: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--space-1)" } },
-        people.map(
-          (person) => h(
-            "li",
-            { key: person.id },
-            IdentityRow ? h(IdentityRow, {
-              pubkey: person.id,
-              name: person.name,
-              picture: person.src,
-              detail: person.id === me ? "You" : void 0
-            }) : h(
-              "span",
-              { className: "text-body-sm", style: { display: "flex", alignItems: "center", gap: "var(--space-2)" } },
-              h(Avatar, { name: person.name, src: person.src, size: "small" }),
-              person.id === me ? `${person.name} (you)` : person.name
-            )
+      "ul",
+      { "aria-label": "Members", style: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--space-1)" } },
+      people.map(
+        (person) => h(
+          "li",
+          { key: person.id },
+          IdentityRow ? h(IdentityRow, {
+            pubkey: person.id,
+            name: person.name,
+            picture: person.src,
+            detail: person.id === me ? "You" : void 0
+          }) : h(
+            "span",
+            { className: "text-body-sm", style: { display: "flex", alignItems: "center", gap: "var(--space-2)" } },
+            h(Avatar, { name: person.name, src: person.src, size: "small" }),
+            person.id === me ? `${person.name} (you)` : person.name
           )
         )
       )
+    );
+  }
+  function MembersButton({ people, me }) {
+    const Popover = kit()?.Popover;
+    if (!Popover) return null;
+    const label = `Members (${people.length})`;
+    return h(Popover, { "aria-label": label, icon: h(UsersIcon), title: label, align: "end" }, h(MemberList, { people, me }));
+  }
+  function Details({ chat, title, people, me, onClose }) {
+    const Dialog = kit()?.Dialog;
+    if (!Dialog) return null;
+    const heading = { margin: 0, ...subtle };
+    return h(
+      Dialog,
+      {
+        open: true,
+        onOpenChange: (open) => !open && onClose(),
+        title,
+        description: "End-to-end encrypted with Marmot: only the people in it can read its messages.",
+        actions: h(Button, { variant: "prominent", onClick: onClose }, "Done")
+      },
+      h(
+        "div",
+        { className: "text-body-sm", style: { display: "grid", gap: "var(--space-3)" } },
+        chat.community && h(
+          "p",
+          { style: { margin: 0 } },
+          h("span", { style: subtle }, "Community: "),
+          chat.community.replace(/^wss?:\/\//, "")
+        ),
+        h("h3", { className: "text-label", style: heading }, `Members (${people.length})`),
+        h(MemberList, { people, me })
+      )
+    );
+  }
+  function FallbackMenu({ items, title }) {
+    const wrap = React.useRef(null);
+    const close = React.useRef(null);
+    const button = () => wrap.current?.querySelector("button");
+    React.useLayoutEffect(() => toolbarLook(button()));
+    React.useEffect(() => () => close.current?.(false), []);
+    const toggle = () => {
+      if (close.current) return close.current(true);
+      const anchor = button();
+      if (anchor)
+        close.current = openMenu(anchor, title, menuEntries(items), () => {
+          close.current = null;
+        });
+    };
+    return h(
+      "span",
+      { ref: wrap, style: { display: "inline-flex" } },
+      h(Button, { variant: "ghost", "aria-label": `${title} options`, title: "Chat options", onClick: toggle, children: h(DotsIcon) })
     );
   }
   function Confirm({ ask, onClose }) {
@@ -3683,7 +3813,7 @@ function createChatActions(env) {
         React.Fragment,
         null,
         h(Button, { onClick: onClose, disabled: pending }, "Cancel"),
-        h(Button, { variant: "destructive", loading: pending, onClick: () => void run() }, ask.action)
+        h(Button, { variant: ask.variant ?? "destructive", loading: pending, onClick: () => void run() }, ask.action)
       )
     };
     const body = error && h("p", { role: "alert", className: "text-body-sm", style: danger }, error);
@@ -3739,13 +3869,11 @@ function createChatActions(env) {
       )
     );
   }
-  function ChatMenu({ chat, title, invited }) {
+  function ChatMenu({ chat, title, invited, people, me }) {
     const ui = kit();
-    const Menu = ui?.Menu;
     React.useSyncExternalStore(mutedChats.subscribe, mutedChats.get);
+    const { unreadMarks } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const [dialog, setDialog] = React.useState(null);
-    if (!Menu) return null;
-    const kinds = ui.menuItemKinds === true;
     const session = () => env.session;
     const report = async (work, done) => {
       const problem = await work();
@@ -3753,12 +3881,12 @@ function createChatActions(env) {
       else if (done) toast(done);
     };
     const npub = store.get().account?.npub;
+    const leavePage = () => void ctx.navigation.open(pageTarget(NEW_CHAT));
     const away = (work) => async () => {
       const problem = session() ? await work(session()) : "Marmot is not ready yet.";
-      if (!problem) void ctx.navigation.open(pageTarget(NEW_CHAT));
+      if (!problem) leavePage();
       return problem;
     };
-    const muted = isMuted(chat.id);
     const muteItems = MUTES.map((mute) => ({
       label: mute.label,
       onSelect: () => void report(async () => {
@@ -3767,38 +3895,58 @@ function createChatActions(env) {
         return problem;
       }, `Muted ${title}`)
     }));
+    const confirm = (ask) => () => setDialog({ kind: "confirm", ...ask });
     const items = [
-      !invited && {
-        label: "Mark as read",
-        disabled: !chat.unread,
-        onSelect: () => void session()?.markRead(chat.id, true)
-      },
-      !invited && (muted ? {
-        label: "Unmute notifications",
+      { label: "View chat details", icon: "info", onSelect: () => setDialog({ kind: "details" }) },
+      { kind: "separator" },
+      !invited && (isMuted(chat.id) ? {
+        label: "Unmute",
+        icon: "bell",
         onSelect: () => void report(async () => {
           const problem = session() ? await session().unmute(chat.id) : "Marmot is not ready yet.";
           if (!problem) setMuted(chat.id, null);
           return problem;
         }, `Unmuted ${title}`)
-      } : kinds ? { kind: "submenu", label: "Mute notifications", items: muteItems } : { ...muteItems[3], label: "Mute notifications" }),
-      !invited && { label: "Rename…", onSelect: () => setDialog({ kind: "rename" }) },
-      kinds && { kind: "separator" },
+      } : { kind: "submenu", label: "Mute", icon: "bellOff", items: muteItems }),
+      !invited && (shownUnread(chat, unreadMarks) ? { label: "Mark as read", icon: "mailOpened", onSelect: () => void session()?.markRead(chat.id) } : { label: "Mark as unread", icon: "mail", onSelect: () => setUnreadMark(chat.id, true) }),
+      {
+        label: "Copy link",
+        icon: "link",
+        onSelect: () => void copy(chatLink(chat.id), "Link copied").catch(() => toast("Couldn't copy the link.", "error"))
+      },
+      !invited && { label: "Rename…", icon: "pencil", onSelect: () => setDialog({ kind: "rename" }) },
       {
         label: "Copy my Marmot ID",
+        icon: "copy",
         disabled: !npub,
         onSelect: () => void copy(npub, "Copied your Marmot ID").catch(() => {
         })
       },
-      kinds && { kind: "separator" },
       !invited && {
-        label: "Archive",
-        onSelect: () => void report(away((it) => it.archive(chat.id)), `Archived ${title}`)
+        label: "Close conversation",
+        icon: "x",
+        onSelect: () => {
+          setClosed(chat.id, chat.at);
+          leavePage();
+        }
+      },
+      { kind: "separator" },
+      !invited && {
+        label: "Hide conversation…",
+        icon: "eyeOff",
+        onSelect: confirm({
+          title: `Hide ${title}?`,
+          description: "It leaves your sidebar and search on this device. Messages and membership are kept, and new messages don't bring it back.",
+          action: "Hide",
+          variant: "prominent",
+          run: away((it) => it.archive(chat.id))
+        })
       },
       invited ? {
         label: "Decline invite…",
+        icon: "logout",
         tone: "destructive",
-        onSelect: () => setDialog({
-          kind: "confirm",
+        onSelect: confirm({
           title: "Decline this invite?",
           description: "You won't join the chat, and someone has to invite you again.",
           action: "Decline",
@@ -3806,9 +3954,9 @@ function createChatActions(env) {
         })
       } : {
         label: "Leave chat…",
+        icon: "logout",
         tone: "destructive",
-        onSelect: () => setDialog({
-          kind: "confirm",
+        onSelect: confirm({
           title: `Leave ${title}?`,
           description: "You stop getting its messages, and someone has to invite you again.",
           action: "Leave",
@@ -3822,13 +3970,15 @@ function createChatActions(env) {
           })
         })
       }
-    ].filter(Boolean);
+    ];
+    const close = () => setDialog(null);
     return h(
       React.Fragment,
       null,
-      h(Menu, { items, "aria-label": `${title} options`, align: "end", tooltip: "Chat options" }),
-      dialog?.kind === "rename" && h(Rename, { chat, title, onClose: () => setDialog(null) }),
-      dialog?.kind === "confirm" && h(Confirm, { ask: dialog, onClose: () => setDialog(null) })
+      ui?.Menu ? h(ui.Menu, { items: kitItems(items, ui.menuItemKinds === true), "aria-label": `${title} options`, align: "end", tooltip: "Chat options" }) : h(FallbackMenu, { items, title }),
+      dialog?.kind === "details" && h(Details, { chat, title, people, me, onClose: close }),
+      dialog?.kind === "rename" && h(Rename, { chat, title, onClose: close }),
+      dialog?.kind === "confirm" && h(Confirm, { ask: dialog, onClose: close })
     );
   }
   return { MembersButton, ChatMenu, Confirm, UsersIcon };
@@ -3946,7 +4096,7 @@ function createMessageActions(env) {
     );
   }
   const copyMessage = (text) => copy(text, "Message copied").catch(() => toast("Couldn’t copy. Try again from the message menu.", "error"));
-  const menuEntries = ({ groupId, message, unread, forward }) => [
+  const menuEntries2 = ({ groupId, message, unread, forward }) => [
     { kind: "item", label: "Copy message", icon: GLYPHS.copy, run: () => void copyMessage(message.text) },
     unread ? { kind: "item", label: "Mark as read", icon: GLYPHS.mailOpened, run: () => void env.session?.markRead(groupId, true) } : { kind: "item", label: "Mark as unread", icon: GLYPHS.mail, run: () => env.session?.markUnread(groupId, message.id) },
     kit()?.Dialog && message.text && { kind: "item", label: "Forward message", icon: GLYPHS.forward, run: () => forward(message) }
@@ -3957,7 +4107,7 @@ function createMessageActions(env) {
     const toggle = () => {
       if (close.current) return close.current(true);
       setOpen(true);
-      close.current = openMenu(more.current, "message", menuEntries(actions), () => {
+      close.current = openMenu(more.current, "message", menuEntries2(actions), () => {
         close.current = null;
         setOpen(false);
       });
@@ -4498,7 +4648,7 @@ function createEntries(env) {
     if (state.phase !== "ready") return [];
     const relay = relaySession();
     const community = activeCommunity();
-    const { untagged } = prefs.get();
+    const { untagged, unreadMarks } = prefs.get();
     const visible = (chat) => inView(chat, community, untagged) || everywhere && !!chat.community;
     const elsewhere = (chat) => everywhere && !inView(chat, community, untagged) ? chat.community : void 0;
     const invited = new Set(state.invites.map((invite) => invite.id));
@@ -4514,7 +4664,7 @@ function createEntries(env) {
         title: chatTitle(state, chat, profiles),
         // A group's title is its own name, so search also matches its members.
         names: people.map((pubkey) => personName(profiles, pubkey)),
-        unread: invite ? 0 : chat.unread,
+        unread: invite ? 0 : shownUnread(chat, unreadMarks),
         muted: isMuted(chat.id),
         src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0
       };
@@ -4975,6 +5125,11 @@ function createUi(env) {
     if (Host) return h(Host, { icon, "aria-label": label, title: label, onClick, variant: "ghost", size: "sm", ...rest });
     return h(Button, { variant: "ghost", "aria-label": label, title: label, onClick, children: icon, ...rest });
   }
+  const toolbarLook = (button) => {
+    button?.setAttribute("data-icon-variant", "ghost");
+    button?.setAttribute("data-icon-size", "toolbar");
+    button?.setAttribute("data-icon-shape", "control");
+  };
   const toast = (message, tone = "success") => notify(kit(), message, tone);
   function Button({ variant = "subtle", loading, ...props }) {
     const Host = kit()?.Button;
@@ -5033,7 +5188,7 @@ function createUi(env) {
       );
     return h(Loading, { label: state.step || "Loading…", style: { padding: "var(--space-8) var(--space-4)" } });
   }
-  return { Svg, LockIcon, PlusIcon, DotsIcon, ChatIcon, Avatar, AvatarStack, EmptyState, Loading, Badge, CountBadge, IconButton, toast, Button, subtle, danger, warning, pageStyle, feedbackStyle, rootStyle, columnStyle, Status };
+  return { Svg, LockIcon, PlusIcon, DotsIcon, ChatIcon, Avatar, AvatarStack, EmptyState, Loading, Badge, CountBadge, IconButton, toolbarLook, toast, Button, subtle, danger, warning, pageStyle, feedbackStyle, rootStyle, columnStyle, Status };
 }
 
 // src/main.js

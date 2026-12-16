@@ -169,7 +169,7 @@ export function createConversation(env) {
                 null,
                 h(MembersButton, { people, me }),
                 h(InfoButton, { relay }),
-                h(ChatMenu, { chat, title, invited }),
+                h(ChatMenu, { chat, title, invited, people, me }),
               ),
               items: [
                 {
