@@ -271,7 +271,8 @@ export function createChatActions(env) {
         icon: "eyeOff",
         onSelect: confirm({
           title: `Hide ${title}?`,
-          description: "It leaves your sidebar and search on this device. Messages and membership are kept, and new messages don't bring it back.",
+          description:
+            "It leaves your sidebar on this device, and new messages don't bring it back or notify you. Messages and membership are kept. Open it from Hidden conversations in the Encrypted messages menu to show it again.",
           action: "Hide",
           variant: "prominent",
           run: away((it) => it.archive(chat.id)),

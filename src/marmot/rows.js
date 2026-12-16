@@ -24,6 +24,19 @@ export function chatRow(chat) {
   };
 }
 
+/** A chat this account hid (`chats archive`) and still belongs to. Leaving
+ * and declining archive too; those chats stay out. */
+export const isHiddenChat = (chat) =>
+  chat.archived === true &&
+  (chat.self_membership ?? "member") === "member" &&
+  !chat.pending_confirmation &&
+  !chat.leave_requested_at_ms &&
+  !chat.disbanded &&
+  !chat.unrecoverable;
+
+/** A hidden chat's row: it counts no unread, so it never notifies. */
+export const hiddenRow = (chat) => ({ ...chatRow(chat), unread: 0, hidden: true });
+
 /** wn's unread count, or 1 for a chat marked unread on this device: wn's read
  * marker only moves forward. */
 export const shownUnread = (chat, marks) => chat.unread || (marks.includes(chat.id) ? 1 : 0);

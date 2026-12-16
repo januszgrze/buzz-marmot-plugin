@@ -3,6 +3,16 @@ import { HEX_KEY, NEW_CHAT } from "../shared/constants.js";
 import { isClosed, shownUnread } from "../marmot/rows.js";
 import { openMenu } from "./menu.js";
 
+/** The section menu's Hidden conversations submenu: each opens its chat, which
+ * unhides it. Nothing while no chat is hidden. */
+export function hiddenEntries(chats, open) {
+  if (!chats.length) return [];
+  const items = [...chats]
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .map((chat) => ({ label: chat.title, run: () => open(chat.id) }));
+  return [{ kind: "submenu", label: "Hidden conversations", icon: "eyeOff", items }];
+}
+
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createSection(env) {
   const { ctx, React, h, sidebarSections, restartIdentity, Button, subtle, store, relaySession, activeCommunity, inView, prefs, setPref, pageTarget, emptyProfiles, copy, buzzOf, chatTitle, avatarSrc, PlusIcon, DotsIcon, Invite, RowIcon } = env;
@@ -21,7 +31,12 @@ export function createSection(env) {
       );
       if (!anchor) throw new Error("The menu button is not on screen");
       const { filter, sort, untagged } = prefs.get();
-      const npub = store.get().account?.npub;
+      const state = store.get();
+      const npub = state.account?.npub;
+      const community = activeCommunity();
+      const hidden = state.hidden
+        .filter((chat) => inView(chat, community, untagged))
+        .map((chat) => ({ id: chat.id, title: chatTitle(state, chat, profilesNow()) }));
       closeMenu = openMenu(
         anchor,
         SECTION_TITLE,
@@ -55,6 +70,7 @@ export function createSection(env) {
             checked: untagged,
             change: (checked) => setPref({ untagged: checked }),
           },
+          ...hiddenEntries(hidden, (id) => void ctx.navigation.open(pageTarget({ chat: id }))),
           { kind: "separator" },
           {
             kind: "item",

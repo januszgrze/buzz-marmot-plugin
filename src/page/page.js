@@ -24,6 +24,13 @@ export function createPage(env) {
         state.invites.find((c) => c.id === routeChat))
       : null;
     const hidden = !!chat && !inView(chat, community, untagged);
+    // Hidden with Hide conversation: opening it unhides it, as Buzz does.
+    const unhide = !chat && !!routeChat && state.hidden.some((c) => c.id === routeChat);
+    const [unhideError, setUnhideError] = React.useState(null);
+    React.useEffect(() => {
+      setUnhideError(null);
+      if (unhide) void env.session?.unhide(routeChat).then(setUnhideError);
+    }, [unhide, routeChat]);
     React.useEffect(() => {
       if (routeChat && !hidden) {
         setClosed(routeChat, null);
@@ -53,7 +60,9 @@ export function createPage(env) {
                 : "It has no community tag. Turn on Show untagged chats in the Encrypted messages menu to open it.",
             })
         : routeChat
-          ? h(Status, { state: { ...state, step: "Opening the chat…" } })
+          ? unhideError
+            ? h(EmptyState, { title: "This hidden chat couldn't be shown again.", description: unhideError })
+            : h(Status, { state: { ...state, step: "Opening the chat…" } })
           : h(NewChat, { state, relay });
     }
     return h("div", { style: rootStyle }, content);

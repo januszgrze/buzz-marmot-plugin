@@ -32,8 +32,9 @@ dev/strfry.conf        that relay's config
 - An **Encrypted messages** section in the Buzz sidebar, styled like Direct
   messages: one row per chat with the other members' avatars and names, unread
   chats in bold with a dot, and pending invites marked "Invite". Its **…** menu
-  has Filter (All / Unreads), Sort (Recent / A–Z), **Show untagged chats** and
-  **Copy my Marmot ID**; **+** starts a new chat.
+  has Filter (All / Unreads), Sort (Recent / A–Z), **Show untagged chats**,
+  **Hidden conversations** (while any chat is hidden) and **Copy my Marmot
+  ID**; **+** starts a new chat.
 - **New encrypted chat** works like Buzz's New message: search people by name in
   "To:", or paste a key (`npub1…`, `nostr:npub1…` or 64-character hex). A Buzz
   person's key, or the Marmot ID their Buzz identity published, finds that
@@ -49,8 +50,11 @@ dev/strfry.conf        that relay's config
   on), **Mark as unread** / **Mark as read**, **Copy link** (a
   `buzz://plugin` link that opens the chat), **Rename…**, **Copy my Marmot
   ID**, **Close conversation** (out of the sidebar until its next message),
-  **Hide conversation…** (archived in wn: out of the sidebar and search, even
-  when new messages arrive) and **Leave chat…** (asks first). Mark as unread
+  **Hide conversation…** (archived in wn: out of the sidebar, and new messages
+  neither bring it back nor notify) and **Leave chat…** (asks first). Hidden
+  chats are listed under **Hidden conversations** in the Encrypted messages
+  "…" menu, and in search marked Hidden; opening one, there or from a link,
+  shows it again, as opening a hidden Buzz conversation does. Mark as unread
   and Close are remembered on this device only: wn's read marker only moves
   forward.
 - **Message actions**: hovering a message shows Buzz's message toolbar, whose
@@ -327,8 +331,7 @@ file readable only by you inside its home, for machines with no keyring;
 - The sidebar section, its menu, the people search popup and avatars imitate
   Buzz's styling with Buzz's global CSS classes and tokens, which stock Buzz
   doesn't promise to keep; a future Buzz release may break the look.
-- Up to 200 recent messages per chat; no member management or way to unhide a
-  hidden chat (`wn chats unarchive <group>`) yet.
+- Up to 200 recent messages per chat; no member management yet.
 - One Marmot account per Buzz identity, created automatically; importing an
   existing key isn't supported.
 - Tested on macOS and on Ubuntu with GNOME Keyring; Windows is untested.

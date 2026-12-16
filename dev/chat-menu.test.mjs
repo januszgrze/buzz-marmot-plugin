@@ -1,14 +1,16 @@
 // Unit tests for the conversation header's chat menu: its items on hosts with
-// and without Buzz's `ui.Menu`, and the device state behind Mark as unread,
-// Close conversation and Copy link.
+// and without Buzz's `ui.Menu`, the device state behind Mark as unread,
+// Close conversation and Copy link, and bringing hidden chats back.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { kitItems, menuEntries, tidy } from "../src/conversation/menu-items.js";
-import { isClosed, shownUnread } from "../src/marmot/rows.js";
+import { hiddenRow, isClosed, isHiddenChat, shownUnread } from "../src/marmot/rows.js";
 import { chatLink } from "../src/shared/hooks.js";
 import { createPrefs } from "../src/shared/prefs.js";
 import { createStore } from "../src/shared/store.js";
 import { createAlerts } from "../src/surfaces/alerts.js";
+import { createEntries } from "../src/surfaces/entries.js";
+import { hiddenEntries } from "../src/sidebar/section.js";
 
 const GROUP = "ab".repeat(16);
 const noop = () => {};
@@ -136,4 +138,90 @@ test("marking a chat unread raises no new-message alert", () => {
   assert.equal(submitted.length, 0);
   store.set({ chats: [{ id: GROUP, unread: 1, at: 2 }] });
   assert.equal(submitted.length, 1);
+});
+
+const archivedRow = (patch = {}) => ({
+  group_id: GROUP,
+  profile: { name: "Planning" },
+  archived: true,
+  self_membership: "member",
+  pending_confirmation: false,
+  leave_requested_at_ms: null,
+  disbanded: false,
+  unrecoverable: false,
+  unread_count: 3,
+  activity_sort_at: 9,
+  ...patch,
+});
+
+test("only chats this account hid and still belongs to count as hidden", () => {
+  assert.equal(isHiddenChat(archivedRow()), true);
+  assert.equal(isHiddenChat(archivedRow({ archived: false })), false);
+  assert.equal(isHiddenChat(archivedRow({ self_membership: "left" })), false);
+  assert.equal(isHiddenChat(archivedRow({ self_membership: "removed" })), false);
+  assert.equal(isHiddenChat(archivedRow({ pending_confirmation: true })), false);
+  assert.equal(isHiddenChat(archivedRow({ leave_requested_at_ms: 1 })), false);
+  assert.equal(isHiddenChat(archivedRow({ disbanded: true })), false);
+});
+
+test("a hidden chat's row counts no unread", () => {
+  const row = hiddenRow(archivedRow());
+  assert.equal(row.name, "Planning");
+  assert.equal(row.unread, 0);
+  assert.equal(row.hidden, true);
+});
+
+test("Hidden conversations lists hidden chats by name and opens the one picked", () => {
+  assert.deepEqual(hiddenEntries([], noop), []);
+  const opened = [];
+  const [entry] = hiddenEntries(
+    [
+      { id: "b", title: "Zebra" },
+      { id: "a", title: "Apple" },
+    ],
+    (id) => opened.push(id),
+  );
+  assert.equal(entry.kind, "submenu");
+  assert.equal(entry.label, "Hidden conversations");
+  assert.deepEqual(entry.items.map((item) => item.label), ["Apple", "Zebra"]);
+  entry.items[1].run();
+  assert.deepEqual(opened, ["b"]);
+});
+
+test("search lists hidden chats, and their messages never notify", () => {
+  const store = createStore({ phase: "ready", chats: [], invites: [], hidden: [], members: {}, directory: {} });
+  const prefs = createStore({ untagged: true, unreadMarks: [GROUP] });
+  const env = {
+    ctx: { relay: { subscribe: () => noop } },
+    store,
+    prefs,
+    mutedChats: createStore({ map: {} }),
+    isMuted: () => false,
+    relaySession: () => null,
+    emptyProfiles: new Map(),
+    activeCommunity: () => null,
+    inView: () => true,
+    buzzOf: (_, member) => member,
+    personName: (_, key) => key,
+    chatTitle: (_, chat) => chat.name,
+    avatarSrc: () => undefined,
+  };
+  Object.assign(env, createEntries(env));
+  const submitted = [];
+  createAlerts({
+    ...env,
+    ctx: {
+      reflect: { get: () => ({ register: () => ({ submit: async (alert) => submitted.push(alert) }) }) },
+      effect: (start) => start(),
+    },
+    pageTarget: (params) => params,
+  });
+  store.set({ chats: [{ id: "c".repeat(32), name: "Open", unread: 0, at: 1 }] });
+  store.set({ hidden: [hiddenRow(archivedRow())] });
+  const [hidden] = env.entries().filter((item) => item.hidden);
+  assert.equal(hidden.id, GROUP);
+  assert.equal(hidden.unread, 0);
+  assert.equal(env.unreadCount(), 0);
+  store.set({ hidden: [hiddenRow(archivedRow({ unread_count: 7, activity_sort_at: 10 }))] });
+  assert.equal(submitted.length, 0);
 });

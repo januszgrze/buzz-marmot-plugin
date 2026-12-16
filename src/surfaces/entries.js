@@ -8,7 +8,8 @@ export function createEntries(env) {
 
   const profilesNow = () => relaySession()?.profiles?.snapshot?.() ?? emptyProfiles;
 
-  /** Invites first, then chats by recent activity, as the sidebar lists them. */
+  /** Invites first, then chats by recent activity, as the sidebar lists them,
+   * then the hidden chats the sidebar leaves out. */
   function entries(state = store.get(), profiles = profilesNow(), everywhere = false) {
     if (state.phase !== "ready") return [];
     const relay = relaySession();
@@ -19,6 +20,7 @@ export function createEntries(env) {
     const elsewhere = (chat) => (everywhere && !inView(chat, community, untagged) ? chat.community : undefined);
     const invited = new Set(state.invites.map((invite) => invite.id));
     const entry = (chat, invite) => {
+      const hidden = !!chat.hidden;
       const people = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
       const first = people[0];
       return {
@@ -30,7 +32,9 @@ export function createEntries(env) {
         title: chatTitle(state, chat, profiles),
         // A group's title is its own name, so search also matches its members.
         names: people.map((pubkey) => personName(profiles, pubkey)),
-        unread: invite ? 0 : shownUnread(chat, unreadMarks),
+        // Hidden with Hide conversation; opening it unhides it.
+        hidden,
+        unread: invite || hidden ? 0 : shownUnread(chat, unreadMarks),
         muted: isMuted(chat.id),
         src: first ? avatarSrc(relay, profiles.get(first)?.picture) : undefined,
       };
@@ -40,6 +44,7 @@ export function createEntries(env) {
       ...state.chats
         .filter((chat) => !chat.pending && !invited.has(chat.id) && visible(chat))
         .map((chat) => entry(chat, false)),
+      ...(state.hidden ?? []).filter(visible).map((chat) => entry(chat, false)),
     ];
   }
 

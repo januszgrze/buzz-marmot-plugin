@@ -1,6 +1,6 @@
 // One identity's wn session: daemon lifecycle, account, feeds, polling and chat actions.
 import { errorText, failure, sleep } from "./envelope.js";
-import { chatRow, messageRow, otherMembers, toggled } from "./rows.js";
+import { chatRow, hiddenRow, isHiddenChat, messageRow, otherMembers, toggled } from "./rows.js";
 import { createRunner } from "./runner.js";
 import { heldCount, readHeld, saveHeld, withHeld } from "./unread.js";
 import { CHAT_KIND, COMMUNITY_TAG, CREATE_ATTEMPTS, HEX, HEX_KEY, HISTORY_LIMIT, MARMOT_RELAYS, POLL_MS, RELAY_SETTLE_MS, STREAM_RESTART_MS } from "../shared/constants.js";
@@ -15,6 +15,8 @@ export const INITIAL = Object.freeze({
   relayListsComplete: true,
   chats: [],
   invites: [],
+  // Chats hidden with Hide conversation (wn-archived), until opened again.
+  hidden: [],
   selected: null,
   messages: {},
   // Chats marked unread on this device: group id -> { from, count }.
@@ -196,9 +198,10 @@ export function createSession(host, home, store, hooks) {
 
   async function refresh() {
     if (stopped || !account()) return;
-    const [chats, invites] = await Promise.all([
+    const [chats, invites, archived] = await Promise.all([
       wn.run(as("chats", "list")),
       wn.run(as("groups", "invites")),
+      wn.run(as("chats", "list-archived")),
     ]);
     if (stopped) return;
     const patch = {};
@@ -208,12 +211,13 @@ export function createSession(host, home, store, hooks) {
         store.get().held,
       );
     if (invites.ok) patch.invites = invites.result.invites.map(chatRow);
+    if (archived.ok) patch.hidden = archived.result.chats.filter(isHiddenChat).map(hiddenRow);
     const error = (!chats.ok && chats.error) || (!invites.ok && invites.error);
     patch.notice = error ? errorText(error) : null;
     set(patch);
     // Names and avatars come from each chat's other members.
     const known = store.get().members;
-    for (const chat of [...(patch.chats ?? []), ...(patch.invites ?? [])])
+    for (const chat of [...(patch.chats ?? []), ...(patch.invites ?? []), ...(patch.hidden ?? [])])
       if (!known[chat.id]) void loadMembers(chat.id);
   }
 
@@ -468,6 +472,13 @@ export function createSession(host, home, store, hooks) {
       if (store.get().selected === groupId) set({ selected: null });
     });
   const archive = (groupId) => leaveOrArchive(["chats", "archive", groupId], groupId);
+  // Opening a hidden chat brings it back, as an open unhides a Buzz DM.
+  const unhiding = new Map();
+  const unhide = (groupId) => {
+    if (!unhiding.has(groupId))
+      unhiding.set(groupId, manage(["chats", "unarchive", groupId]).finally(() => unhiding.delete(groupId)));
+    return unhiding.get(groupId);
+  };
   // A leave can stay unsettled until an admin commits it, so the chat is
   // archived too, as `groups decline` does, to drop it from the list now.
   const leave = (groupId) =>
@@ -613,6 +624,7 @@ export function createSession(host, home, store, hooks) {
     mute,
     unmute,
     archive,
+    unhide,
     leave,
   };
 }

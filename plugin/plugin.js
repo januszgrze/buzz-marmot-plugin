@@ -96,6 +96,8 @@ function chatRow(chat) {
     pending: !!chat.pending_confirmation
   };
 }
+var isHiddenChat = (chat) => chat.archived === true && (chat.self_membership ?? "member") === "member" && !chat.pending_confirmation && !chat.leave_requested_at_ms && !chat.disbanded && !chat.unrecoverable;
+var hiddenRow = (chat) => ({ ...chatRow(chat), unread: 0, hidden: true });
 var shownUnread = (chat, marks) => chat.unread || (marks.includes(chat.id) ? 1 : 0);
 var isClosed = (chat, closed) => typeof closed[chat.id] === "number" && chat.at <= closed[chat.id];
 function messageRow(message) {
@@ -270,6 +272,8 @@ var INITIAL = Object.freeze({
   relayListsComplete: true,
   chats: [],
   invites: [],
+  // Chats hidden with Hide conversation (wn-archived), until opened again.
+  hidden: [],
   selected: null,
   messages: {},
   // Chats marked unread on this device: group id -> { from, count }.
@@ -424,9 +428,10 @@ function createSession(host, home, store, hooks) {
   }
   async function refresh() {
     if (stopped || !account()) return;
-    const [chats, invites] = await Promise.all([
+    const [chats, invites, archived] = await Promise.all([
       wn.run(as("chats", "list")),
-      wn.run(as("groups", "invites"))
+      wn.run(as("groups", "invites")),
+      wn.run(as("chats", "list-archived"))
     ]);
     if (stopped) return;
     const patch = {};
@@ -436,11 +441,12 @@ function createSession(host, home, store, hooks) {
         store.get().held
       );
     if (invites.ok) patch.invites = invites.result.invites.map(chatRow);
+    if (archived.ok) patch.hidden = archived.result.chats.filter(isHiddenChat).map(hiddenRow);
     const error = !chats.ok && chats.error || !invites.ok && invites.error;
     patch.notice = error ? errorText(error) : null;
     set(patch);
     const known = store.get().members;
-    for (const chat of [...patch.chats ?? [], ...patch.invites ?? []])
+    for (const chat of [...patch.chats ?? [], ...patch.invites ?? [], ...patch.hidden ?? []])
       if (!known[chat.id]) void loadMembers(chat.id);
   }
   function scheduleRefresh() {
@@ -648,6 +654,12 @@ function createSession(host, home, store, hooks) {
     if (store.get().selected === groupId) set({ selected: null });
   });
   const archive = (groupId) => leaveOrArchive(["chats", "archive", groupId], groupId);
+  const unhiding = /* @__PURE__ */ new Map();
+  const unhide = (groupId) => {
+    if (!unhiding.has(groupId))
+      unhiding.set(groupId, manage(["chats", "unarchive", groupId]).finally(() => unhiding.delete(groupId)));
+    return unhiding.get(groupId);
+  };
   const leave = (groupId) => leaveOrArchive(["groups", "leave", groupId], groupId).then(async (problem) => {
     if (problem) return problem;
     await wn.run(as("chats", "archive", groupId));
@@ -766,6 +778,7 @@ function createSession(host, home, store, hooks) {
     mute,
     unmute,
     archive,
+    unhide,
     leave
   };
 }
@@ -2271,6 +2284,12 @@ function createPage(env) {
     const routeChat = typeof params?.chat === "string" ? params.chat : null;
     const chat = routeChat ? state.chats.find((c) => c.id === routeChat) ?? state.invites.find((c) => c.id === routeChat) : null;
     const hidden = !!chat && !inView(chat, community, untagged);
+    const unhide = !chat && !!routeChat && state.hidden.some((c) => c.id === routeChat);
+    const [unhideError, setUnhideError] = React.useState(null);
+    React.useEffect(() => {
+      setUnhideError(null);
+      if (unhide) void env.session?.unhide(routeChat).then(setUnhideError);
+    }, [unhide, routeChat]);
     React.useEffect(() => {
       if (routeChat && !hidden) {
         setClosed(routeChat, null);
@@ -2292,7 +2311,7 @@ function createPage(env) {
       content = chat ? !hidden ? h(Conversation, { key: chat.id, state, chat, relay }) : h(EmptyState, {
         title: "This encrypted chat belongs to another community.",
         description: chat.community ? `Switch to ${chat.community.replace(/^wss?:\/\//, "")} to open it, or turn on Show untagged chats in the Encrypted messages menu.` : "It has no community tag. Turn on Show untagged chats in the Encrypted messages menu to open it."
-      }) : routeChat ? h(Status, { state: { ...state, step: "Opening the chat…" } }) : h(NewChat, { state, relay });
+      }) : routeChat ? unhideError ? h(EmptyState, { title: "This hidden chat couldn't be shown again.", description: unhideError }) : h(Status, { state: { ...state, step: "Opening the chat…" } }) : h(NewChat, { state, relay });
     }
     return h("div", { style: rootStyle }, content);
   }
@@ -2819,6 +2838,11 @@ function openMenu(anchor, title, entries, onClosed) {
 }
 
 // src/sidebar/section.js
+function hiddenEntries(chats, open) {
+  if (!chats.length) return [];
+  const items = [...chats].sort((a, b) => a.title.localeCompare(b.title)).map((chat) => ({ label: chat.title, run: () => open(chat.id) }));
+  return [{ kind: "submenu", label: "Hidden conversations", icon: "eyeOff", items }];
+}
 function createSection(env) {
   const { ctx, React, h, sidebarSections, restartIdentity, Button, subtle, store, relaySession, activeCommunity, inView, prefs, setPref, pageTarget, emptyProfiles, copy, buzzOf, chatTitle, avatarSrc, PlusIcon, DotsIcon, Invite, RowIcon } = env;
   if (sidebarSections) {
@@ -2854,7 +2878,10 @@ function createSection(env) {
       );
       if (!anchor) throw new Error("The menu button is not on screen");
       const { filter, sort, untagged } = prefs.get();
-      const npub = store.get().account?.npub;
+      const state = store.get();
+      const npub = state.account?.npub;
+      const community = activeCommunity();
+      const hidden = state.hidden.filter((chat) => inView(chat, community, untagged)).map((chat) => ({ id: chat.id, title: chatTitle(state, chat, profilesNow()) }));
       closeMenu = openMenu(
         anchor,
         SECTION_TITLE,
@@ -2888,6 +2915,7 @@ function createSection(env) {
             checked: untagged,
             change: (checked) => setPref({ untagged: checked })
           },
+          ...hiddenEntries(hidden, (id) => void ctx.navigation.open(pageTarget({ chat: id }))),
           { kind: "separator" },
           {
             kind: "item",
@@ -3936,7 +3964,7 @@ function createChatActions(env) {
         icon: "eyeOff",
         onSelect: confirm({
           title: `Hide ${title}?`,
-          description: "It leaves your sidebar and search on this device. Messages and membership are kept, and new messages don't bring it back.",
+          description: "It leaves your sidebar on this device, and new messages don't bring it back or notify you. Messages and membership are kept. Open it from Hidden conversations in the Encrypted messages menu to show it again.",
           action: "Hide",
           variant: "prominent",
           run: away((it) => it.archive(chat.id))
@@ -4653,6 +4681,7 @@ function createEntries(env) {
     const elsewhere = (chat) => everywhere && !inView(chat, community, untagged) ? chat.community : void 0;
     const invited = new Set(state.invites.map((invite) => invite.id));
     const entry = (chat, invite) => {
+      const hidden = !!chat.hidden;
       const people = (state.members[chat.id] ?? []).map((member) => buzzOf(state, member));
       const first = people[0];
       return {
@@ -4664,14 +4693,17 @@ function createEntries(env) {
         title: chatTitle(state, chat, profiles),
         // A group's title is its own name, so search also matches its members.
         names: people.map((pubkey) => personName(profiles, pubkey)),
-        unread: invite ? 0 : shownUnread(chat, unreadMarks),
+        // Hidden with Hide conversation; opening it unhides it.
+        hidden,
+        unread: invite || hidden ? 0 : shownUnread(chat, unreadMarks),
         muted: isMuted(chat.id),
         src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0
       };
     };
     return [
       ...state.invites.filter(visible).map((chat) => entry(chat, true)),
-      ...state.chats.filter((chat) => !chat.pending && !invited.has(chat.id) && visible(chat)).map((chat) => entry(chat, false))
+      ...state.chats.filter((chat) => !chat.pending && !invited.has(chat.id) && visible(chat)).map((chat) => entry(chat, false)),
+      ...(state.hidden ?? []).filter(visible).map((chat) => entry(chat, false))
     ];
   }
   const allEntries = (state, profiles) => entries(state, profiles, true);
@@ -4780,7 +4812,7 @@ function createJump(env) {
         items: found.slice(0, limit).map((item) => ({
           id: item.id,
           label: item.title,
-          detail: item.invite ? "Invite" : item.unread ? `${item.unread} unread` : "Encrypted chat",
+          detail: item.invite ? "Invite" : item.hidden ? "Hidden" : item.unread ? `${item.unread} unread` : "Encrypted chat",
           target: { ...pageTarget({ chat: item.id }), scope }
         })),
         ...found.length > limit ? { status: "Type more of a name to narrow these." } : {}
@@ -4806,7 +4838,7 @@ function createJump(env) {
       onChange: (event) => setQuery(event.target.value)
     });
     const row = (item) => {
-      const trailing = item.invite ? h(Badge, null, "Invite") : h(CountBadge, { count: item.unread, label: `${item.unread} unread` });
+      const trailing = item.invite || item.hidden ? h(Badge, null, item.invite ? "Invite" : "Hidden") : h(CountBadge, { count: item.unread, label: `${item.unread} unread` });
       const icon = h(Avatar, { name: item.title, src: item.src, size: "tiny" });
       return h(
         "li",
@@ -4837,7 +4869,7 @@ function createJump(env) {
   let lastSig = "";
   function entriesKey() {
     const list = entries();
-    const sig = list.map((item) => `${item.id}:${item.title}:${item.names.join(",")}:${item.unread}:${item.invite}:${item.src ?? ""}`).join("|");
+    const sig = list.map((item) => `${item.id}:${item.title}:${item.names.join(",")}:${item.unread}:${item.invite}:${item.hidden}:${item.src ?? ""}`).join("|");
     if (sig !== lastSig) {
       lastSig = sig;
       lastList = list;

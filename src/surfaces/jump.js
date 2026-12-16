@@ -21,7 +21,7 @@ export function createJump(env) {
         items: found.slice(0, limit).map((item) => ({
           id: item.id,
           label: item.title,
-          detail: item.invite ? "Invite" : item.unread ? `${item.unread} unread` : "Encrypted chat",
+          detail: item.invite ? "Invite" : item.hidden ? "Hidden" : item.unread ? `${item.unread} unread` : "Encrypted chat",
           target: { ...pageTarget({ chat: item.id }), scope },
         })),
         ...(found.length > limit ? { status: "Type more of a name to narrow these." } : {}),
@@ -51,9 +51,10 @@ export function createJump(env) {
           onChange: (event) => setQuery(event.target.value),
         });
     const row = (item) => {
-      const trailing = item.invite
-        ? h(Badge, null, "Invite")
-        : h(CountBadge, { count: item.unread, label: `${item.unread} unread` });
+      const trailing =
+        item.invite || item.hidden
+          ? h(Badge, null, item.invite ? "Invite" : "Hidden")
+          : h(CountBadge, { count: item.unread, label: `${item.unread} unread` });
       const icon = h(Avatar, { name: item.title, src: item.src, size: "tiny" });
       return h(
         "li",
@@ -89,7 +90,7 @@ export function createJump(env) {
   let lastSig = "";
   function entriesKey() {
     const list = entries();
-    const sig = list.map((item) => `${item.id}:${item.title}:${item.names.join(",")}:${item.unread}:${item.invite}:${item.src ?? ""}`).join("|");
+    const sig = list.map((item) => `${item.id}:${item.title}:${item.names.join(",")}:${item.unread}:${item.invite}:${item.hidden}:${item.src ?? ""}`).join("|");
     if (sig !== lastSig) {
       lastSig = sig;
       lastList = list;
