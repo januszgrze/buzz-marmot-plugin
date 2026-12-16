@@ -37,14 +37,11 @@ test("a read counts for the turn it happened in, in that conversation", () => {
   assert.deepEqual(workingIn(CHAT, [row({ agent: OTHER })], seen), []);
 });
 
-test("answering the chat ends it, until the agent reads or is woken again", () => {
-  const seen = new Map([[`${AGENT}:${CHAT}`, { channel: SOLO, at: 2_000, sent: 2_500 }]]);
-  const woken = row({ requestText: newMessageWake(CHAT) });
-  assert.deepEqual(workingIn(CHAT, [row(), woken], seen), []);
-  seen.get(`${AGENT}:${CHAT}`).at = 3_000;
-  assert.deepEqual(workingIn(CHAT, [row()], seen), [AGENT]);
-  seen.get(`${AGENT}:${CHAT}`).at = 2_000;
-  assert.deepEqual(workingIn(CHAT, [{ ...woken, startedAt: 2_600 }], seen), [AGENT]);
+test("a turn that read the chat stays at work there until it settles", () => {
+  const seen = new Map([[`${AGENT}:${CHAT}`, { channel: SOLO, at: 2_000 }]]);
+  assert.deepEqual(workingIn(CHAT, [row({ state: "waiting" })], seen), [AGENT]);
+  for (const state of ["done", "error", "stopped", "superseded"])
+    assert.deepEqual(workingIn(CHAT, [row({ state })], seen), []);
 });
 
 test("each agent is listed once", () => {
@@ -58,7 +55,7 @@ const React = {
   useSyncExternalStore: (subscribe, get) => get(),
 };
 
-function fixture(local = []) {
+function fixture(local) {
   const tools = new Map();
   const agents = { addTool: (tool) => tools.set(tool.name, tool) };
   const env = {
@@ -88,12 +85,15 @@ function fixture(local = []) {
   };
 }
 
-test("marmot_chat_read shows the agent at work in the chat, and marmot_chat_send ends it", async () => {
-  const f = fixture([row({ startedAt: Date.now() - 1 })]);
+test("marmot_chat_read shows the agent at work in the chat until its turn settles, past its answer", async () => {
+  const turn = row({ startedAt: Date.now() - 1 });
+  const f = fixture([turn]);
   assert.deepEqual(f.working(), []);
   await f.call("marmot_chat_read");
   assert.deepEqual(f.working(), [AGENT]);
   await f.call("marmot_chat_send", { text: "hello" });
+  assert.deepEqual(f.working(), [AGENT], "Buzz keeps a turn working after its first reply");
+  turn.state = "done";
   assert.deepEqual(f.working(), []);
 });
 

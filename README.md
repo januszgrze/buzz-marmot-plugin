@@ -241,7 +241,7 @@ limit, woken) and how the last wake went (delivered, or dropped and why).
 While one of your agents on this device works on an encrypted chat, that
 chat shows "<agent> is working" above the composer, as Buzz does for its own
 conversations: from a wake for the chat, or from the agent reading it with
-`marmot_chat_read`, until it answers with `marmot_chat_send` or its turn ends.
+`marmot_chat_read`, until its turn ends, also past its first answer.
 Only you see it, on this device: nothing about it is sent to the chat, so the
 other members see no typing or activity from you or your agents.
 

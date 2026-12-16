@@ -179,7 +179,6 @@ export function createAgentTools(env) {
       if (client?.signal?.aborted) throw new Error("cancelled");
       const sent = await as.send(id, text);
       if (sent.error) throw new Error(sent.error);
-      env.agentActivity?.sent(client.pubkey, id);
       return reply({ sent: true, chat_id: id });
     },
   });

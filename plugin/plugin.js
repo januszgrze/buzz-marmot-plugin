@@ -722,36 +722,31 @@ var WAKE = /^New message in your encrypted \(Marmot\) chat, chat_id ([0-9a-f]+)\
 var newMessageWake = (chat) => `New message in your encrypted (Marmot) chat, chat_id ${chat}. Read it with marmot_chat_read and, if it calls for an answer, answer in that chat with marmot_chat_send. Keep its text out of this conversation.`;
 var wokenFor = (text) => typeof text === "string" ? WAKE.exec(text)?.[1] : void 0;
 var unsettled = (row) => row?.state === "waiting" || row?.state === "working";
-function workingIn(chat, rows, seen) {
+function workingIn(chat, rows, reads) {
   const agents = [];
   for (const row of rows ?? []) {
     if (!unsettled(row) || agents.includes(row.agent)) continue;
-    const mark = seen.get(`${row.agent}:${chat}`);
-    const woken = wokenFor(row.requestText) === chat ? row.startedAt : -Infinity;
-    const read = mark?.channel === row.channelId && mark.at >= row.startedAt ? mark.at : -Infinity;
-    const since = Math.max(woken, read);
-    if (since > -Infinity && !(mark?.sent >= since)) agents.push(row.agent);
+    const read = reads.get(`${row.agent}:${chat}`);
+    if (wokenFor(row.requestText) === chat || read?.channel === row.channelId && read.at >= row.startedAt)
+      agents.push(row.agent);
   }
   return agents;
 }
 function createAgentActivity(env) {
   const { React } = env;
-  const seen = /* @__PURE__ */ new Map();
+  const reads = /* @__PURE__ */ new Map();
   const listeners = /* @__PURE__ */ new Set();
   const subscribe = (listener) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  const mark = (agent, chat, patch) => {
-    const key = `${agent}:${chat}`;
-    seen.set(key, { ...seen.get(key), ...patch });
-    for (const listener of listeners) listener();
-  };
   const agentActivity = {
     /** The agent read `chat` from Buzz conversation `channel`. */
-    read: (agent, chat, channel) => typeof channel === "string" && mark(agent, chat, { channel, at: Date.now() }),
-    /** The agent answered `chat`. */
-    sent: (agent, chat) => mark(agent, chat, { sent: Date.now() })
+    read(agent, chat, channel) {
+      if (typeof channel !== "string") return;
+      reads.set(`${agent}:${chat}`, { channel, at: Date.now() });
+      for (const listener of listeners) listener();
+    }
   };
   function useWorkingAgents(relay, chat) {
     const activity = relay?.agentActivity;
@@ -764,7 +759,7 @@ function createAgentActivity(env) {
     );
     const key = React.useSyncExternalStore(watch, () => {
       if (typeof activity?.snapshot !== "function") return "";
-      return workingIn(chat, activity.snapshot()?.local, seen).join(":");
+      return workingIn(chat, activity.snapshot()?.local, reads).join(":");
     });
     return React.useMemo(() => key ? key.split(":") : [], [key]);
   }
@@ -922,7 +917,6 @@ function createAgentTools(env) {
       if (client?.signal?.aborted) throw new Error("cancelled");
       const sent = await as.send(id, text);
       if (sent.error) throw new Error(sent.error);
-      env.agentActivity?.sent(client.pubkey, id);
       return reply({ sent: true, chat_id: id });
     }
   });

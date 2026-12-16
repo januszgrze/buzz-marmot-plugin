@@ -1,7 +1,7 @@
 // Which of the viewer's local agents are at work in an encrypted chat. Buzz
 // tracks an agent's turn in the Buzz conversation it runs in, never in a
 // Marmot chat, so a turn counts for a chat when a wake for that chat began
-// it, or when the agent read the chat during it, until it answers there.
+// it, or when the agent read the chat during it, until the turn settles.
 
 const WAKE = /^New message in your encrypted \(Marmot\) chat, chat_id ([0-9a-f]+)\./;
 
@@ -13,18 +13,19 @@ export const wokenFor = (text) => (typeof text === "string" ? WAKE.exec(text)?.[
 const unsettled = (row) => row?.state === "waiting" || row?.state === "working";
 
 /** Agents at work in `chat`, given Buzz's local work rows and, per
- * `agent:chat`, when the agent last read the chat (`at`, from Buzz
- * conversation `channel`) and last answered it (`sent`). */
-export function workingIn(chat, rows, seen) {
+ * `agent:chat`, when the agent last read the chat (`at`) and from which
+ * Buzz conversation (`channel`). */
+export function workingIn(chat, rows, reads) {
   const agents = [];
   for (const row of rows ?? []) {
     if (!unsettled(row) || agents.includes(row.agent)) continue;
-    const mark = seen.get(`${row.agent}:${chat}`);
-    const woken = wokenFor(row.requestText) === chat ? row.startedAt : -Infinity;
+    const read = reads.get(`${row.agent}:${chat}`);
     // A read counts for the turn it happened in, not for later ones there.
-    const read = mark?.channel === row.channelId && mark.at >= row.startedAt ? mark.at : -Infinity;
-    const since = Math.max(woken, read);
-    if (since > -Infinity && !(mark?.sent >= since)) agents.push(row.agent);
+    if (
+      wokenFor(row.requestText) === chat ||
+      (read?.channel === row.channelId && read.at >= row.startedAt)
+    )
+      agents.push(row.agent);
   }
   return agents;
 }
@@ -32,23 +33,20 @@ export function workingIn(chat, rows, seen) {
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createAgentActivity(env) {
   const { React } = env;
-  const seen = new Map();
+  const reads = new Map();
   const listeners = new Set();
   const subscribe = (listener) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  const mark = (agent, chat, patch) => {
-    const key = `${agent}:${chat}`;
-    seen.set(key, { ...seen.get(key), ...patch });
-    for (const listener of listeners) listener();
-  };
 
   const agentActivity = {
     /** The agent read `chat` from Buzz conversation `channel`. */
-    read: (agent, chat, channel) => typeof channel === "string" && mark(agent, chat, { channel, at: Date.now() }),
-    /** The agent answered `chat`. */
-    sent: (agent, chat) => mark(agent, chat, { sent: Date.now() }),
+    read(agent, chat, channel) {
+      if (typeof channel !== "string") return;
+      reads.set(`${agent}:${chat}`, { channel, at: Date.now() });
+      for (const listener of listeners) listener();
+    },
   };
 
   /** Buzz pubkeys of the viewer's agents at work in `chat`, as Buzz's own
@@ -64,7 +62,7 @@ export function createAgentActivity(env) {
     );
     const key = React.useSyncExternalStore(watch, () => {
       if (typeof activity?.snapshot !== "function") return "";
-      return workingIn(chat, activity.snapshot()?.local, seen).join(":");
+      return workingIn(chat, activity.snapshot()?.local, reads).join(":");
     });
     return React.useMemo(() => (key ? key.split(":") : []), [key]);
   }
