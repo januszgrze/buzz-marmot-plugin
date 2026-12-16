@@ -2601,7 +2601,7 @@ var MUTES = [
   { label: "Until I turn it back on", duration: "forever", ms: 0 }
 ];
 function createChatActions(env) {
-  const { React, h, kit, store, Svg, Avatar, Button, mutedChats, isMuted, setMuted, copy, toast, danger } = env;
+  const { ctx, React, h, kit, store, pageTarget, Svg, Avatar, Button, mutedChats, isMuted, setMuted, copy, toast, danger } = env;
   const UsersIcon = () => h(
     Svg,
     { size: 16 },
@@ -2728,11 +2728,16 @@ function createChatActions(env) {
       else if (done) toast(done);
     };
     const npub = store.get().account?.npub;
+    const away = (work) => async () => {
+      const problem = session() ? await work(session()) : "Marmot is not ready yet.";
+      if (!problem) void ctx.navigation.open(pageTarget(NEW_CHAT));
+      return problem;
+    };
     const muted = isMuted(chat.id);
     const muteItems = MUTES.map((mute) => ({
       label: mute.label,
       onSelect: () => void report(async () => {
-        const problem = await session()?.mute(chat.id, mute.duration) ?? "Marmot is not ready yet.";
+        const problem = session() ? await session().mute(chat.id, mute.duration) : "Marmot is not ready yet.";
         if (!problem) setMuted(chat.id, mute.ms ? Date.now() + mute.ms : 0);
         return problem;
       }, `Muted ${title}`)
@@ -2746,7 +2751,7 @@ function createChatActions(env) {
       !invited && (muted ? {
         label: "Unmute notifications",
         onSelect: () => void report(async () => {
-          const problem = await session()?.unmute(chat.id) ?? "Marmot is not ready yet.";
+          const problem = session() ? await session().unmute(chat.id) : "Marmot is not ready yet.";
           if (!problem) setMuted(chat.id, null);
           return problem;
         }, `Unmuted ${title}`)
@@ -2762,7 +2767,7 @@ function createChatActions(env) {
       kinds && { kind: "separator" },
       !invited && {
         label: "Archive",
-        onSelect: () => void report(() => session()?.archive(chat.id) ?? "Marmot is not ready yet.", `Archived ${title}`)
+        onSelect: () => void report(away((it) => it.archive(chat.id)), `Archived ${title}`)
       },
       invited ? {
         label: "Decline invite…",
@@ -2772,7 +2777,7 @@ function createChatActions(env) {
           title: "Decline this invite?",
           description: "You won't join the chat, and someone has to invite you again.",
           action: "Decline",
-          run: () => session()?.decline(chat.id) ?? "Marmot is not ready yet."
+          run: away((it) => it.decline(chat.id))
         })
       } : {
         label: "Leave chat…",
@@ -2782,7 +2787,7 @@ function createChatActions(env) {
           title: `Leave ${title}?`,
           description: "You stop getting its messages, and someone has to invite you again.",
           action: "Leave",
-          run: () => session()?.leave(chat.id) ?? "Marmot is not ready yet."
+          run: away((it) => it.leave(chat.id))
         })
       }
     ].filter(Boolean);
@@ -2891,10 +2896,13 @@ function createAlerts(env) {
       seen = null;
       return;
     }
-    const list = entries(state);
-    const next = new Map(list.map((item) => [item.id, item.invite ? "invite" : item.unread]));
+    if (state.chats === INITIAL.chats && state.invites === INITIAL.invites) return;
+    const next = new Map([
+      ...state.chats.map((chat) => [chat.id, chat.unread]),
+      ...state.invites.map((invite) => [invite.id, "invite"])
+    ]);
     if (seen)
-      for (const item of list) {
+      for (const item of entries(state)) {
         const before = seen.get(item.id);
         if (item.muted) continue;
         if (item.invite && before !== "invite")

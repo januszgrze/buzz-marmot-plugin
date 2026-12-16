@@ -1,4 +1,5 @@
 // OS notifications for new encrypted messages and invites, and the Dock count.
+import { INITIAL } from "../marmot/session.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createAlerts(env) {
@@ -46,10 +47,15 @@ export function createAlerts(env) {
       seen = null;
       return;
     }
-    const list = entries(state);
-    const next = new Map(list.map((item) => [item.id, item.invite ? "invite" : item.unread]));
+    // Ready comes before the first chat list; that list is the baseline.
+    if (state.chats === INITIAL.chats && state.invites === INITIAL.invites) return;
+    // Every chat, not just this community's, so a switch back alerts nothing.
+    const next = new Map([
+      ...state.chats.map((chat) => [chat.id, chat.unread]),
+      ...state.invites.map((invite) => [invite.id, "invite"]),
+    ]);
     if (seen)
-      for (const item of list) {
+      for (const item of entries(state)) {
         const before = seen.get(item.id);
         if (item.muted) continue;
         if (item.invite && before !== "invite")
