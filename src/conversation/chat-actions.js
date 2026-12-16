@@ -154,7 +154,7 @@ export function createChatActions(env) {
       label: mute.label,
       onSelect: () =>
         void report(async () => {
-          const problem = (await session()?.mute(chat.id, mute.duration)) ?? "Marmot is not ready yet.";
+          const problem = session() ? await session().mute(chat.id, mute.duration) : "Marmot is not ready yet.";
           if (!problem) setMuted(chat.id, mute.ms ? Date.now() + mute.ms : 0);
           return problem;
         }, `Muted ${title}`),
@@ -171,7 +171,7 @@ export function createChatActions(env) {
               label: "Unmute notifications",
               onSelect: () =>
                 void report(async () => {
-                  const problem = (await session()?.unmute(chat.id)) ?? "Marmot is not ready yet.";
+                  const problem = session() ? await session().unmute(chat.id) : "Marmot is not ready yet.";
                   if (!problem) setMuted(chat.id, null);
                   return problem;
                 }, `Unmuted ${title}`),
