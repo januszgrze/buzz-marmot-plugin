@@ -875,8 +875,10 @@ function createAgentTools(env) {
 
 // src/agents/wakes.js
 var RECENT = 30;
+var HOURLY = 6;
+var HOUR_MS = 36e5;
 function createAgentWakes(env) {
-  const { ctx, store, viewer, agentsAllowed, accountsOf, setAccounts } = env;
+  const { ctx, store, viewer, agentsAllowed, accountsOf, setAccounts, loadDirectory } = env;
   const agents = ctx.reflect.get("agents");
   const watched = /* @__PURE__ */ new Map();
   let polling = false;
@@ -893,6 +895,16 @@ function createAgentWakes(env) {
   function read(agent, chat, id) {
     const state = watched.get(`${viewer()}:${agent}`);
     if (state && id) state.newest.set(chat, id);
+  }
+  function isAgent(account) {
+    const state = store.get();
+    if (state.agentAccounts?.includes(account)) return true;
+    const buzz = state.directory?.[account];
+    try {
+      return Boolean(buzz && agents.find?.(buzz));
+    } catch {
+      return false;
+    }
   }
   async function wake(owner, agent, text) {
     const at = accountsOf(owner).agents?.[agent.pubkey]?.wake;
@@ -918,7 +930,7 @@ function createAgentWakes(env) {
     const key = `${owner}:${agent.pubkey}`;
     let state = watched.get(key);
     const baseline = !state;
-    if (!state) watched.set(key, state = { at: /* @__PURE__ */ new Map(), newest: /* @__PURE__ */ new Map(), invites: /* @__PURE__ */ new Set() });
+    if (!state) watched.set(key, state = { at: /* @__PURE__ */ new Map(), newest: /* @__PURE__ */ new Map(), invites: /* @__PURE__ */ new Set(), woken: /* @__PURE__ */ new Map() });
     for (const invite of listed.invites) {
       if (state.invites.has(invite.id)) continue;
       if (baseline || await wake(
@@ -934,13 +946,18 @@ function createAgentWakes(env) {
       const latest = recent?.at(-1);
       if (!latest) continue;
       const from = Math.max(recent.findIndex((m) => m.id === state.newest.get(chat.id)), recent.findLastIndex((m) => m.own));
-      const news = !baseline && recent.slice(from + 1).some((m) => !m.own && !siblings.has(m.from));
+      const others = baseline ? [] : recent.slice(from + 1).filter((m) => !m.own && !siblings.has(m.from));
+      if (others.some((m) => !isAgent(m.from))) await loadDirectory();
+      let news = others.some((m) => !isAgent(m.from));
+      const woken = (state.woken.get(chat.id) ?? []).filter((at) => Date.now() - at < HOUR_MS);
+      if (woken.length >= HOURLY) news = false;
       if (news && !await wake(
         owner,
         agent,
         `New message in your encrypted (Marmot) chat, chat_id ${chat.id}. Read it with marmot_chat_read and, if it calls for an answer, answer in that chat with marmot_chat_send. Keep its text out of this conversation.`
       ))
         continue;
+      if (news) state.woken.set(chat.id, [...woken, Date.now()]);
       state.at.set(chat.id, chat.at);
       state.newest.set(chat.id, latest.id);
     }
@@ -1138,7 +1155,8 @@ function createBinding(env) {
         else directory[found.account] = buzz;
         claimed.add(found.account);
       }
-      store.set({ directory });
+      const agentAccounts = [...newestAgentLists(events).values()].flatMap((list) => [...list.agents.values()].map((found) => found.account));
+      store.set({ directory, agentAccounts });
     } catch {
     }
   }

@@ -5,7 +5,7 @@ import { events, publish } from "./relay.mjs";
 import { agentTools, kit, rowIds, wakes } from "./buzz.mjs";
 import { h } from "./dom.mjs";
 import { click, waitFor } from "./assert.mjs";
-import { peer, pluginHome, reusedHome } from "./wn.mjs";
+import { ensurePeer, peer, pluginHome, reusedHome } from "./wn.mjs";
 
 const agentLists = () => events.filter((e) => e.pubkey === VIEWER && e.kind === 30315 && e.tags.some((t) => t[0] === "d" && t[1] === AGENTS_D));
 const listedNow = () => JSON.parse(agentLists().at(-1)?.content ?? "{}").agents ?? {};
@@ -165,7 +165,14 @@ export async function checkAgentTools(peerGroup, bound) {
   if (wokenFor("New message", group).length !== burst.length) throw new Error("woken for a message from while the setting was off");
   peer("messages", "send", "--group", group, "on again");
   await waitFor("a wake once the setting is on again", () => wokenFor("New message", group).length === burst.length + 1, 60_000);
+  // Someone lists the peer's account as their agent's: agents don't wake each other.
+  const total = wokenFor("New message", group).length;
+  const them = ensurePeer();
+  publish("d1".repeat(32), { kind: 30315, content: JSON.stringify({ v: 1, agents: { ["d2".repeat(32)]: { account: them.id, npub: them.npub } } }), tags: [["d", AGENTS_D]] });
+  peer("messages", "send", "--group", group, "from an agent");
+  await sleep(30_000);
+  if (wokenFor("New message", group).length !== total) throw new Error("woken for a message from another owner's agent");
   log(`agent accounts: none with the setting off, one per agent here (${reusedHome ? "found again in a reused home" : "new"}), none for an agent elsewhere`);
-  log("agent wakes: for an invitation (not accepted) and for others' messages, in the agent's last Buzz conversation; none for its own, or with the setting off");
+  log("agent wakes: for an invitation (not accepted) and for others' messages, in the agent's last Buzz conversation; none for its own, another owner's agent's, or with the setting off");
   log("agent tools: closed by default; the agent has its own account, accepts, reads and sends as itself");
 }

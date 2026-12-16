@@ -1,15 +1,18 @@
 // Wakes a Buzz agent when one of its encrypted chats gets a message from
-// someone else, or it is invited to one. Buzz wakes an agent in a Buzz
+// another person, or it is invited to one. Buzz wakes an agent in a Buzz
 // conversation, so an agent is woken where it last used a marmot_ tool; one
 // that never used them is not woken. The wake names the chat, never its text.
 import { HEX_KEY, WAKE_POLL_MS } from "../shared/constants.js";
 
 // How far back a check looks for a message it has not woken the agent for.
 const RECENT = 30;
+// Agents answering each other is held to this many wakes per chat an hour.
+const HOURLY = 6;
+const HOUR_MS = 3_600_000;
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createAgentWakes(env) {
-  const { ctx, store, viewer, agentsAllowed, accountsOf, setAccounts } = env;
+  const { ctx, store, viewer, agentsAllowed, accountsOf, setAccounts, loadDirectory } = env;
   const agents = ctx.reflect.get("agents");
   // Per `owner:agent`: each chat's activity time and the newest message the
   // agent was woken for or read itself, and the invitations it was told of.
@@ -33,6 +36,20 @@ export function createAgentWakes(env) {
   function read(agent, chat, id) {
     const state = watched.get(`${viewer()}:${agent}`);
     if (state && id) state.newest.set(chat, id);
+  }
+
+  /** Whether a Marmot account is some Buzz agent's: on a published agent
+   * list, or bound to what Buzz knows as an agent. Two people's agents in
+   * one chat would otherwise wake each other without end. */
+  function isAgent(account) {
+    const state = store.get();
+    if (state.agentAccounts?.includes(account)) return true;
+    const buzz = state.directory?.[account];
+    try {
+      return Boolean(buzz && agents.find?.(buzz));
+    } catch {
+      return false;
+    }
   }
 
   /** Whether Buzz took the wake; a refused one is tried again next time. */
@@ -63,7 +80,7 @@ export function createAgentWakes(env) {
     let state = watched.get(key);
     // What is there when watching starts is not news.
     const baseline = !state;
-    if (!state) watched.set(key, (state = { at: new Map(), newest: new Map(), invites: new Set() }));
+    if (!state) watched.set(key, (state = { at: new Map(), newest: new Map(), invites: new Set(), woken: new Map() }));
     for (const invite of listed.invites) {
       if (state.invites.has(invite.id)) continue;
       if (
@@ -84,7 +101,13 @@ export function createAgentWakes(env) {
       // News is anything from someone else since the agent last read, wrote or
       // was woken, also when one of the owner's agents has answered since.
       const from = Math.max(recent.findIndex((m) => m.id === state.newest.get(chat.id)), recent.findLastIndex((m) => m.own));
-      const news = !baseline && recent.slice(from + 1).some((m) => !m.own && !siblings.has(m.from));
+      const others = baseline ? [] : recent.slice(from + 1).filter((m) => !m.own && !siblings.has(m.from));
+      // Who is an agent is read again before a wake: a list may be new.
+      if (others.some((m) => !isAgent(m.from))) await loadDirectory();
+      let news = others.some((m) => !isAgent(m.from));
+      const woken = (state.woken.get(chat.id) ?? []).filter((at) => Date.now() - at < HOUR_MS);
+      // Over the limit, the messages are left for the agent's next read.
+      if (woken.length >= HOURLY) news = false;
       if (
         news &&
         !(await wake(
@@ -94,6 +117,7 @@ export function createAgentWakes(env) {
         ))
       )
         continue;
+      if (news) state.woken.set(chat.id, [...woken, Date.now()]);
       state.at.set(chat.id, chat.at);
       state.newest.set(chat.id, latest.id);
     }
