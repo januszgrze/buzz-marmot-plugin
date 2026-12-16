@@ -92,6 +92,7 @@ const reflected = {
   accountActions: { register: (action) => surfaces.accountActions.push(action) },
   notices: { show: (notice) => (surfaces.notices.push(notice), new Promise(() => {})) },
   shortcuts: { register: (shortcut) => surfaces.shortcuts.push(shortcut) },
+  agents: { addTool: (tool) => agentTools.set(tool.name, tool) },
 };
 
 // panels.ui.Workspace: the tab frame; records its header identity.
@@ -116,6 +117,8 @@ export const switchCommunity = (origin) => {
 export const pages = [];
 export const sections = [];
 export const cards = [];
+/** Agent tools the plugin added, by name. */
+export const agentTools = new Map();
 /** Run when the harness finishes (plugin effects, Carol's daemon). */
 export const cleanups = [];
 const ctx = {

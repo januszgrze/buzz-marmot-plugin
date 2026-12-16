@@ -229,6 +229,14 @@ export function createSession(host, home, store, hooks) {
     set((s) => ({ members: { ...s.members, [groupId]: others } }));
   }
 
+  /** The latest `limit` chat messages, oldest first, without touching the
+   * open chat's rows or its read marker. */
+  async function readMessages(groupId, limit) {
+    const listed = await wn.run(as("messages", "list", groupId, "--limit", String(limit)));
+    if (!listed.ok) return { error: errorText(listed.error) };
+    return { messages: listed.result.messages.filter((m) => m.kind === CHAT_KIND).map(messageRow) };
+  }
+
   function appendMessage(groupId, message) {
     set((s) => {
       const current = s.messages[groupId] ?? [];
@@ -419,6 +427,7 @@ export function createSession(host, home, store, hooks) {
     markRead,
     viewing,
     send,
+    readMessages,
     accept,
     decline,
     createChat,

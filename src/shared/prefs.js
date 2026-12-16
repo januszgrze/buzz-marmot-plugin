@@ -1,4 +1,4 @@
-// Sidebar preferences remembered on this device.
+// Preferences remembered on this device.
 import { createStore } from "./store.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
@@ -12,9 +12,10 @@ export function createPrefs(env) {
         filter: saved.filter === "unreads" ? "unreads" : "all",
         sort: saved.sort === "alpha" ? "alpha" : "recent",
         untagged: saved.untagged === true,
+        agents: saved.agents === true,
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false };
+      return { filter: "all", sort: "recent", untagged: false, agents: false };
     }
   };
   const prefs = createStore(readPrefs());

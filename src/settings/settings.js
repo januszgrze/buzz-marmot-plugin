@@ -4,7 +4,7 @@ import { MARMOT_RELAYS } from "../shared/constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createSettings(env) {
-  const { ctx, h, kit, viewer, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
+  const { ctx, React, h, kit, viewer, prefs, setPref, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
 
   const CopyIcon = () =>
     h(
@@ -14,9 +14,14 @@ export function createSettings(env) {
       h("path", { d: "M5 15V5a2 2 0 0 1 2-2h10" }),
     );
 
+  const hasAgents = () => typeof ctx.reflect.get("agents")?.addTool === "function";
+  const AGENTS_TITLE = "Let my agents use encrypted chats";
+  const AGENTS_NOTE =
+    "Your agents can then list, read and send in your encrypted chats. They send from your Marmot account, so others see their messages as yours.";
+
   /** Buzz's settings rows: the key with Copy, its link, storage and relays. */
-  function HostSettings({ state, profile }) {
-    const { SettingsGroup, PreferenceRow } = kit();
+  function HostSettings({ state, profile, agents }) {
+    const { SettingsGroup, PreferenceRow, Switch } = kit();
     const npub = state.account?.npub;
     return h(
       "div",
@@ -48,6 +53,17 @@ export function createSettings(env) {
         }),
         state.home && h(PreferenceRow, { title: "Stored in", subtitle: state.home }),
         h(PreferenceRow, { title: "Marmot relays", subtitle: MARMOT_RELAYS.join(", ") }),
+        hasAgents() &&
+          Switch &&
+          h(PreferenceRow, {
+            title: AGENTS_TITLE,
+            subtitle: AGENTS_NOTE,
+            trailing: h(Switch, {
+              "aria-label": AGENTS_TITLE,
+              checked: agents,
+              onCheckedChange: (checked) => setPref({ agents: checked }),
+            }),
+          }),
       ),
     );
   }
@@ -55,12 +71,13 @@ export function createSettings(env) {
   function MarmotSettings() {
     const state = useStore();
     const relay = useRelaySession();
+    const { agents } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const me = viewer();
     const profiles = useProfiles(relay, me ? [me] : []);
     const found = me ? profiles.get(me) : undefined;
     const profile = found && { ...found, picture: avatarSrc(relay, found.picture) };
     const host = kit();
-    if (host?.SettingsGroup && host?.PreferenceRow) return h(HostSettings, { state, profile });
+    if (host?.SettingsGroup && host?.PreferenceRow) return h(HostSettings, { state, profile, agents });
     return h(
       "div",
       { className: "text-body-sm", style: { display: "grid", gap: "var(--space-2)" } },
@@ -70,6 +87,26 @@ export function createSettings(env) {
       h("p", { style: subtle }, bindingText(state)),
       state.home && h("p", { style: subtle }, `Stored in ${state.home}`),
       h("p", { style: subtle }, `Marmot relays: ${MARMOT_RELAYS.join(", ")}`),
+      hasAgents() &&
+        h(
+          "label",
+          { style: { display: "flex", gap: "var(--space-2)", alignItems: "baseline", cursor: "pointer" } },
+          h("input", {
+            type: "checkbox",
+            checked: agents,
+            onChange: (event) => setPref({ agents: event.target.checked }),
+          }),
+          h(
+            "span",
+            null,
+            AGENTS_TITLE,
+            h(
+              "span",
+              { style: { ...subtle, display: "block" } },
+              AGENTS_NOTE,
+            ),
+          ),
+        ),
     );
   }
 

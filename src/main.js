@@ -10,6 +10,7 @@
 // Marmot key as an addressable kind 30315 event (d = `marmot.chats:binding`),
 // signed by its Buzz key, so others can invite it by picking the Buzz person.
 import { INITIAL } from "./marmot/session.js";
+import { createAgentTools } from "./agents/tools.js";
 import { createBinding } from "./binding/directory.js";
 import { createCard } from "./settings/card.js";
 import { createCommunity } from "./community/active.js";
@@ -82,6 +83,7 @@ export function apply(ctx) {
     createAlerts,
     createJump,
     createAccount,
+    createAgentTools,
   ])
     Object.assign(env, create(env));
 }

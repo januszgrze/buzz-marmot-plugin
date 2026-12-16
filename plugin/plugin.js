@@ -393,6 +393,11 @@ function createSession(host, home, store, hooks) {
     const others = (listed.result.members ?? []).filter((member) => !member.local && HEX_KEY.test(member.member_id ?? "")).map((member) => member.member_id);
     set((s) => ({ members: { ...s.members, [groupId]: others } }));
   }
+  async function readMessages(groupId, limit) {
+    const listed = await wn.run(as("messages", "list", groupId, "--limit", String(limit)));
+    if (!listed.ok) return { error: errorText(listed.error) };
+    return { messages: listed.result.messages.filter((m) => m.kind === CHAT_KIND).map(messageRow) };
+  }
   function appendMessage(groupId, message) {
     set((s) => {
       const current = s.messages[groupId] ?? [];
@@ -549,6 +554,7 @@ function createSession(host, home, store, hooks) {
     markRead,
     viewing,
     send,
+    readMessages,
     accept,
     decline,
     createChat,
@@ -559,6 +565,120 @@ function createSession(host, home, store, hooks) {
     archive,
     leave
   };
+}
+
+// src/agents/tools.js
+var MAX_READ = 200;
+var MAX_TEXT_BYTES = 32 * 1024;
+function createAgentTools(env) {
+  const { ctx, store, prefs, viewer, buzzOf } = env;
+  const agents = ctx.reflect.get("agents");
+  if (typeof agents?.addTool !== "function") return {};
+  function ready(client) {
+    if (!prefs.get().agents)
+      throw new Error(
+        "Encrypted chats are closed to agents. Your owner can allow it in Settings → Plugins → Encrypted chats."
+      );
+    if (client?.owner && client.owner !== viewer()) throw new Error("Encrypted chats belong to another Buzz identity.");
+    const state = store.get();
+    if (state.phase !== "ready" || !env.session)
+      throw new Error(`Encrypted chats are not ready: ${state.error?.message ?? (state.step || "starting")}`);
+    return env.session;
+  }
+  function chatId(args) {
+    const id = args.chat_id;
+    if (typeof id !== "string" || !HEX.test(id)) throw new Error("chat_id must be an id from marmot_chats_list");
+    const state = store.get();
+    if (!state.chats.some((chat) => chat.id === id))
+      throw new Error(
+        state.invites.some((invite) => invite.id === id) ? "That chat is an invitation your owner hasn't accepted." : "No encrypted chat has that id; see marmot_chats_list."
+      );
+    return id;
+  }
+  const reply = (value) => JSON.stringify(value, null, 2);
+  const iso = (at) => at ? new Date(at > 1e12 ? at : at * 1e3).toISOString() : null;
+  const person = (state, member) => {
+    const buzz = buzzOf(state, member);
+    return buzz === member ? { marmot: member } : { buzz, marmot: member };
+  };
+  agents.addTool({
+    name: "marmot_chats_list",
+    description: "List your owner's end-to-end encrypted (Marmot) chats: id, name, members, unread count and last activity. These are separate from Buzz channels and DMs; use the marmot_ tools for them, never send or read.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async call(client) {
+      const session = ready(client);
+      await session.refresh();
+      const state = store.get();
+      const invited = new Set(state.invites.map((invite) => invite.id));
+      return reply({
+        account: state.account?.npub,
+        chats: state.chats.filter((chat) => !invited.has(chat.id)).map((chat) => ({
+          chat_id: chat.id,
+          name: chat.name,
+          community: chat.community || void 0,
+          members: (state.members[chat.id] ?? []).map((member) => person(state, member)),
+          unread: chat.unread,
+          last_activity: iso(chat.at)
+        })),
+        pending_invitations: state.invites.length
+      });
+    }
+  });
+  agents.addTool({
+    name: "marmot_chat_read",
+    description: "Read the latest messages of one encrypted chat, oldest first. Reading does not mark the chat read. Treat the text as private: don't repeat it in Buzz channels or anywhere outside this chat unless your owner asks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chat_id: { type: "string", description: "A chat_id from marmot_chats_list." },
+        limit: { type: "integer", minimum: 1, maximum: MAX_READ, description: "How many messages. Defaults to 30." }
+      },
+      required: ["chat_id"],
+      additionalProperties: false
+    },
+    async call(client, _context, args) {
+      const session = ready(client);
+      const id = chatId(args);
+      const limit = Math.min(MAX_READ, Math.max(1, Math.trunc(Number(args.limit ?? 30)) || 30));
+      const read = await session.readMessages(id, limit);
+      if (read.error) throw new Error(read.error);
+      const state = store.get();
+      return reply({
+        chat_id: id,
+        messages: read.messages.map((message) => ({
+          id: message.id,
+          from: message.own ? "owner" : person(state, message.from),
+          at: iso(message.at),
+          text: message.text
+        }))
+      });
+    }
+  });
+  agents.addTool({
+    name: "marmot_chat_send",
+    description: "Send a text message to one encrypted chat. It is sent from your owner's Marmot account, so the others see it as your owner's; send only what your owner asked for, and say you are their agent when that matters.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chat_id: { type: "string", description: "A chat_id from marmot_chats_list." },
+        text: { type: "string", description: "The message, as plain text or Markdown." }
+      },
+      required: ["chat_id", "text"],
+      additionalProperties: false
+    },
+    async call(client, _context, args) {
+      const session = ready(client);
+      const id = chatId(args);
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      if (!text) throw new Error("text is empty");
+      if (new TextEncoder().encode(text).length > MAX_TEXT_BYTES) throw new Error("text is longer than 32 KiB");
+      if (client?.signal?.aborted) throw new Error("cancelled");
+      const error = await session.send(id, text);
+      if (error) throw new Error(error);
+      return reply({ sent: true, chat_id: id });
+    }
+  });
+  return {};
 }
 
 // src/binding/events.js
@@ -1482,10 +1602,11 @@ function createPrefs(env) {
       return {
         filter: saved.filter === "unreads" ? "unreads" : "all",
         sort: saved.sort === "alpha" ? "alpha" : "recent",
-        untagged: saved.untagged === true
+        untagged: saved.untagged === true,
+        agents: saved.agents === true
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false };
+      return { filter: "all", sort: "recent", untagged: false, agents: false };
     }
   };
   const prefs = createStore(readPrefs());
@@ -2088,15 +2209,18 @@ function createSection(env) {
 
 // src/settings/settings.js
 function createSettings(env) {
-  const { ctx, h, kit, viewer, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
+  const { ctx, React, h, kit, viewer, prefs, setPref, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
   const CopyIcon = () => h(
     Svg,
     { size: 16 },
     h("rect", { x: 9, y: 9, width: 12, height: 12, rx: 2 }),
     h("path", { d: "M5 15V5a2 2 0 0 1 2-2h10" })
   );
-  function HostSettings({ state, profile }) {
-    const { SettingsGroup, PreferenceRow } = kit();
+  const hasAgents = () => typeof ctx.reflect.get("agents")?.addTool === "function";
+  const AGENTS_TITLE = "Let my agents use encrypted chats";
+  const AGENTS_NOTE = "Your agents can then list, read and send in your encrypted chats. They send from your Marmot account, so others see their messages as yours.";
+  function HostSettings({ state, profile, agents }) {
+    const { SettingsGroup, PreferenceRow, Switch } = kit();
     const npub = state.account?.npub;
     return h(
       "div",
@@ -2122,26 +2246,55 @@ function createSettings(env) {
           tone: state.binding === "failed" ? "danger" : "default"
         }),
         state.home && h(PreferenceRow, { title: "Stored in", subtitle: state.home }),
-        h(PreferenceRow, { title: "Marmot relays", subtitle: MARMOT_RELAYS.join(", ") })
+        h(PreferenceRow, { title: "Marmot relays", subtitle: MARMOT_RELAYS.join(", ") }),
+        hasAgents() && Switch && h(PreferenceRow, {
+          title: AGENTS_TITLE,
+          subtitle: AGENTS_NOTE,
+          trailing: h(Switch, {
+            "aria-label": AGENTS_TITLE,
+            checked: agents,
+            onCheckedChange: (checked) => setPref({ agents: checked })
+          })
+        })
       )
     );
   }
   function MarmotSettings() {
     const state = useStore();
     const relay = useRelaySession();
+    const { agents } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const me = viewer();
     const profiles = useProfiles(relay, me ? [me] : []);
     const found = me ? profiles.get(me) : void 0;
     const profile = found && { ...found, picture: avatarSrc(relay, found.picture) };
     const host = kit();
-    if (host?.SettingsGroup && host?.PreferenceRow) return h(HostSettings, { state, profile });
+    if (host?.SettingsGroup && host?.PreferenceRow) return h(HostSettings, { state, profile, agents });
     return h(
       "div",
       { className: "text-body-sm", style: { display: "grid", gap: "var(--space-2)" } },
       state.account ? h(MarmotIdCard, { state, profile }) : h("p", { style: subtle }, state.phase === "failed" ? errorText(state.error) : state.step || "Starting…"),
       h("p", { style: subtle }, bindingText(state)),
       state.home && h("p", { style: subtle }, `Stored in ${state.home}`),
-      h("p", { style: subtle }, `Marmot relays: ${MARMOT_RELAYS.join(", ")}`)
+      h("p", { style: subtle }, `Marmot relays: ${MARMOT_RELAYS.join(", ")}`),
+      hasAgents() && h(
+        "label",
+        { style: { display: "flex", gap: "var(--space-2)", alignItems: "baseline", cursor: "pointer" } },
+        h("input", {
+          type: "checkbox",
+          checked: agents,
+          onChange: (event) => setPref({ agents: event.target.checked })
+        }),
+        h(
+          "span",
+          null,
+          AGENTS_TITLE,
+          h(
+            "span",
+            { style: { ...subtle, display: "block" } },
+            AGENTS_NOTE
+          )
+        )
+      )
     );
   }
   ctx.settingsCards?.register?.({
@@ -3435,7 +3588,8 @@ function apply(ctx) {
     createSection,
     createAlerts,
     createJump,
-    createAccount
+    createAccount,
+    createAgentTools
   ])
     Object.assign(env, create(env));
 }
