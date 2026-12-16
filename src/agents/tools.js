@@ -14,7 +14,7 @@ export function createAgentTools(env) {
 
   /** The running session, or a tool error saying why there is none. */
   function ready(client) {
-    if (!prefs.get().agents)
+    if (!viewer() || prefs.get().agentsOwner !== viewer())
       throw new Error(
         "Encrypted chats are closed to agents. Your owner can allow it in Settings → Plugins → Encrypted chats.",
       );

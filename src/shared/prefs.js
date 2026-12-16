@@ -12,10 +12,11 @@ export function createPrefs(env) {
         filter: saved.filter === "unreads" ? "unreads" : "all",
         sort: saved.sort === "alpha" ? "alpha" : "recent",
         untagged: saved.untagged === true,
-        agents: saved.agents === true,
+        // The Buzz identity (hex pubkey) that let its agents in, or "".
+        agentsOwner: typeof saved.agentsOwner === "string" ? saved.agentsOwner : "",
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false, agents: false };
+      return { filter: "all", sort: "recent", untagged: false, agentsOwner: "" };
     }
   };
   const prefs = createStore(readPrefs());

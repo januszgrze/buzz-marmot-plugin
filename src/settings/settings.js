@@ -61,7 +61,7 @@ export function createSettings(env) {
             trailing: h(Switch, {
               "aria-label": AGENTS_TITLE,
               checked: agents,
-              onCheckedChange: (checked) => setPref({ agents: checked }),
+              onCheckedChange: (checked) => setPref({ agentsOwner: checked ? viewer() : "" }),
             }),
           }),
       ),
@@ -71,8 +71,9 @@ export function createSettings(env) {
   function MarmotSettings() {
     const state = useStore();
     const relay = useRelaySession();
-    const { agents } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
+    const { agentsOwner } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const me = viewer();
+    const agents = Boolean(me) && agentsOwner === me;
     const profiles = useProfiles(relay, me ? [me] : []);
     const found = me ? profiles.get(me) : undefined;
     const profile = found && { ...found, picture: avatarSrc(relay, found.picture) };
@@ -94,7 +95,7 @@ export function createSettings(env) {
           h("input", {
             type: "checkbox",
             checked: agents,
-            onChange: (event) => setPref({ agents: event.target.checked }),
+            onChange: (event) => setPref({ agentsOwner: event.target.checked ? me : "" }),
           }),
           h(
             "span",
