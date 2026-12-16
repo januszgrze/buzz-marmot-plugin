@@ -2796,7 +2796,11 @@ function createChatActions(env) {
           action: "Leave",
           run: away(async (it) => {
             const problem = await it.leave(chat.id);
-            return problem?.includes("admin_policy") ? "You're this chat's only admin, so you can't leave it yet." : problem;
+            if (problem?.includes("deplete group admins"))
+              return "You're this chat's only admin, so you can't leave it yet.";
+            if (problem?.includes("admin_policy"))
+              return "Admins can't leave a chat. Ask another admin to remove you as admin first.";
+            return problem;
           })
         })
       }
