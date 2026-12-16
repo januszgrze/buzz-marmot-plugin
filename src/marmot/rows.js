@@ -1,5 +1,15 @@
 // wn chat and message records as the plugin's rows.
 import { chatCommunity } from "../community/tag.js";
+import { HEX_KEY } from "../shared/constants.js";
+
+/** The Marmot account ids of a group's members other than `me`. wn marks
+ * every account in this home `local`, the owner's agents too, so `local`
+ * can't tell `me` from the others. */
+export function otherMembers(members, me) {
+  return (members ?? [])
+    .map((member) => member.member_id)
+    .filter((id) => id !== me && HEX_KEY.test(id ?? ""));
+}
 
 export function chatRow(chat) {
   return {

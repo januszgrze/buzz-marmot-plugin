@@ -81,6 +81,9 @@ function chatCommunity(description) {
 }
 
 // src/marmot/rows.js
+function otherMembers(members, me) {
+  return (members ?? []).map((member) => member.member_id).filter((id) => id !== me && HEX_KEY.test(id ?? ""));
+}
 function chatRow(chat) {
   return {
     id: chat.group_id,
@@ -417,7 +420,7 @@ function createSession(host, home, store, hooks) {
     membersLoading.add(groupId);
     const listed = await wn.run(as("groups", "members", groupId)).finally(() => membersLoading.delete(groupId));
     if (stopped || !listed.ok) return;
-    const others = (listed.result.members ?? []).filter((member) => !member.local && HEX_KEY.test(member.member_id ?? "")).map((member) => member.member_id);
+    const others = otherMembers(listed.result.members, account()?.id);
     set((s) => ({ members: { ...s.members, [groupId]: others } }));
   }
   function appendMessage(groupId, message) {
@@ -606,9 +609,7 @@ function createSession(host, home, store, hooks) {
         const invited = new Set(invites.rows.map((invite) => invite.id));
         return { chats: chats.rows.filter((chat) => !invited.has(chat.id)), invites: invites.rows };
       },
-      members: (groupId) => result(["groups", "members", groupId], (r) => ({
-        members: (r.members ?? []).filter((member) => !member.local && HEX_KEY.test(member.member_id ?? "")).map((member) => member.member_id)
-      })),
+      members: (groupId) => result(["groups", "members", groupId], (r) => ({ members: otherMembers(r.members, id) })),
       accept: (groupId) => result(["groups", "accept", groupId], () => ({})),
       read: (groupId, limit) => (
         // wn's limit counts reactions and other kinds too, so take a full page.
@@ -1229,6 +1230,8 @@ function createBinding(env) {
         else directory[found.account] = buzz;
         claimed.add(found.account);
       }
+      for (const [agent, found] of Object.entries(accountsOf(viewer()).agents ?? {}))
+        directory[found.id] = agent;
       const agentAccounts = [...newestAgentLists(events).values()].flatMap((list) => [...list.agents.values()].map((found) => found.account));
       store.set({ directory, agentAccounts });
     } catch {

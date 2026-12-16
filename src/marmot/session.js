@@ -1,8 +1,8 @@
 // One identity's wn session: daemon lifecycle, account, feeds, polling and chat actions.
 import { errorText, failure, sleep } from "./envelope.js";
-import { chatRow, messageRow } from "./rows.js";
+import { chatRow, messageRow, otherMembers } from "./rows.js";
 import { createRunner } from "./runner.js";
-import { CHAT_KIND, COMMUNITY_TAG, CREATE_ATTEMPTS, HEX, HEX_KEY, HISTORY_LIMIT, MARMOT_RELAYS, POLL_MS, RELAY_SETTLE_MS, STREAM_RESTART_MS } from "../shared/constants.js";
+import { CHAT_KIND, COMMUNITY_TAG, CREATE_ATTEMPTS, HEX, HISTORY_LIMIT, MARMOT_RELAYS, POLL_MS, RELAY_SETTLE_MS, STREAM_RESTART_MS } from "../shared/constants.js";
 import { shortKey } from "../shared/format.js";
 
 export const INITIAL = Object.freeze({
@@ -254,10 +254,7 @@ export function createSession(host, home, store, hooks) {
       .run(as("groups", "members", groupId))
       .finally(() => membersLoading.delete(groupId));
     if (stopped || !listed.ok) return;
-    // Other members' Marmot account ids; this device's own account is local.
-    const others = (listed.result.members ?? [])
-      .filter((member) => !member.local && HEX_KEY.test(member.member_id ?? ""))
-      .map((member) => member.member_id);
+    const others = otherMembers(listed.result.members, account()?.id);
     set((s) => ({ members: { ...s.members, [groupId]: others } }));
   }
 
@@ -493,11 +490,7 @@ export function createSession(host, home, store, hooks) {
         return { chats: chats.rows.filter((chat) => !invited.has(chat.id)), invites: invites.rows };
       },
       members: (groupId) =>
-        result(["groups", "members", groupId], (r) => ({
-          members: (r.members ?? [])
-            .filter((member) => !member.local && HEX_KEY.test(member.member_id ?? ""))
-            .map((member) => member.member_id),
-        })),
+        result(["groups", "members", groupId], (r) => ({ members: otherMembers(r.members, id) })),
       accept: (groupId) => result(["groups", "accept", groupId], () => ({})),
       read: (groupId, limit) =>
         // wn's limit counts reactions and other kinds too, so take a full page.
