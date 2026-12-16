@@ -129,6 +129,7 @@ function fakeHost(calls, unread) {
     if (noun === "daemon") return { running: true };
     if (noun === "accounts" && verb === "list") return { accounts: [{ account_id: "acc", npub: "npub1x", local_signing: true }] };
     if (noun === "accounts") return { relay_lists: { complete: true } };
+    if (noun === "chats" && verb === "list-archived") return { chats: [] };
     if (noun === "chats" && verb === "list") return { chats: [{ group_id: GROUP, unread_count: unread(), activity_sort_at: 1 }] };
     if (noun === "groups" && verb === "invites") return { invites: [] };
     if (noun === "groups" && verb === "members") return { members: [] };

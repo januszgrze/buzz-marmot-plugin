@@ -100,7 +100,7 @@ function chatRow(chat) {
 }
 var isHiddenChat = (chat) => chat.archived === true && (chat.self_membership ?? "member") === "member" && !chat.pending_confirmation && !chat.leave_requested_at_ms && !chat.disbanded && !chat.unrecoverable;
 var hiddenRow = (row) => ({ ...row, unread: 0, hidden: true });
-var hiddenSince = (row) => ({ lastId: row.lastId, unread: row.unread });
+var hiddenSince = (row, mark) => ({ lastId: row.lastId, unread: row.unread - (mark?.count ?? 0) });
 var resurfaces = (row, since, me) => !!since && (row.unread > since.unread || row.lastId !== since.lastId && !!row.lastFrom && row.lastFrom !== me);
 function reconcileHidden(archived, seen, me) {
   const rows = archived.filter(isHiddenChat).map(chatRow);
@@ -108,7 +108,6 @@ function reconcileHidden(archived, seen, me) {
   const back = rows.filter((row) => resurfaces(row, seen[row.id], me)).map((row) => row.id);
   return { rows: rows.map(hiddenRow), since, back };
 }
-var shownUnread = (chat, marks) => chat.unread || (marks.includes(chat.id) ? 1 : 0);
 var isClosed = (chat, closed) => typeof closed[chat.id] === "number" && chat.at <= closed[chat.id];
 function messageRow(message) {
   const preview = message.reply_preview;
@@ -575,7 +574,6 @@ function createSession(host, home, store, hooks) {
       if (!force) return;
       hold(groupId, null);
     }
-    hooks.read?.(groupId);
     set((s) => ({
       chats: s.chats.map((chat) => chat.id === groupId && chat.unread ? { ...chat, unread: 0 } : chat)
     }));
@@ -672,7 +670,7 @@ function createSession(host, home, store, hooks) {
   });
   const archive = (groupId) => {
     const row = store.get().chats.find((chat) => chat.id === groupId);
-    if (row && hooks.hidden) hooks.hidden.set({ ...hooks.hidden.get(), [groupId]: hiddenSince(row) });
+    if (row && hooks.hidden) hooks.hidden.set({ ...hooks.hidden.get(), [groupId]: hiddenSince(row, store.get().held[groupId]) });
     return leaveOrArchive(["chats", "archive", groupId], groupId);
   };
   const unhiding = /* @__PURE__ */ new Map();
@@ -1861,7 +1859,7 @@ function createHeader(env) {
   const INFO_LINES = [
     "These chats are end-to-end encrypted with Marmot (MLS over Nostr), using MDK. Messages travel through Marmot relays, not the Buzz relay.",
     "It’s experimental: expect rough edges, and don’t rely on it for anything critical yet.",
-    "Please don’t use Forward on encrypted messages. It sends them again as plain text."
+    "Forward sends a message only to another encrypted chat, never to a Buzz channel."
   ];
   function Contribute({ relay }) {
     const Markdown = ui.Markdown;
@@ -2095,7 +2093,7 @@ function createHost(env) {
 
 // src/marmot/identity.js
 function createIdentity(env) {
-  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory, boundAccount, accountsOf, setAccounts, setUnreadMark } = env;
+  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory, boundAccount, accountsOf, setAccounts } = env;
   let session = null;
   let sessionHome = null;
   Object.defineProperty(env, "session", { get: () => session, enumerable: true });
@@ -2124,7 +2122,6 @@ function createIdentity(env) {
       author(from) {
         if (from && !store.get().directory[from]) void loadDirectory();
       },
-      read: (groupId) => setUnreadMark(groupId, false),
       // What each hidden chat had when hidden: group id -> { lastId, unread }.
       hidden: {
         get: () => accountsOf(me).hidden ?? {},
@@ -2400,12 +2397,10 @@ function createPrefs(env) {
         // and what each of its hidden chats had when hidden.
         accounts: saved.accounts && typeof saved.accounts === "object" ? saved.accounts : {},
         // Chats closed here: group id -> the activity time they were closed at.
-        closed: saved.closed && typeof saved.closed === "object" ? saved.closed : {},
-        // Chats marked unread here, until they are next read.
-        unreadMarks: Array.isArray(saved.unreadMarks) ? saved.unreadMarks.filter((id) => typeof id === "string") : []
+        closed: saved.closed && typeof saved.closed === "object" ? saved.closed : {}
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [], accounts: {}, closed: {}, unreadMarks: [] };
+      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [], accounts: {}, closed: {} };
     }
   };
   const prefs = createStore(readPrefs());
@@ -2425,11 +2420,6 @@ function createPrefs(env) {
   const accountsOf = (owner) => prefs.get().accounts[owner] ?? {};
   const setAccounts = (owner, patch) => {
     if (owner) setPref({ accounts: { ...prefs.get().accounts, [owner]: { ...accountsOf(owner), ...patch } } });
-  };
-  const setUnreadMark = (id, on) => {
-    const marks = prefs.get().unreadMarks;
-    if (marks.includes(id) === on) return;
-    setPref({ unreadMarks: on ? [...marks, id] : marks.filter((mark) => mark !== id) });
   };
   const setClosed = (id, at) => {
     const { [id]: was, ...rest } = prefs.get().closed;
@@ -2461,7 +2451,7 @@ function createPrefs(env) {
     } catch {
     }
   };
-  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, accountsOf, setAccounts, setUnreadMark, setClosed, mutedChats, isMuted, setMuted };
+  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, accountsOf, setAccounts, setClosed, mutedChats, isMuted, setMuted };
 }
 
 // src/people/resolve.js
@@ -2968,9 +2958,9 @@ function createSection(env) {
       const profiles = profilesNow();
       const relay = relaySession();
       const ready = state.phase === "ready";
-      const { filter, sort, untagged, closed, unreadMarks } = prefs.get();
+      const { filter, sort, untagged, closed } = prefs.get();
       const community = activeCommunity();
-      const key = [state.chats, state.invites, state.members, state.directory, profiles, ready, relay, filter, sort, untagged, closed, unreadMarks, community];
+      const key = [state.chats, state.invites, state.members, state.directory, profiles, ready, relay, filter, sort, untagged, closed, community];
       if (key.every((value, index) => value === lastKey[index])) return rows;
       lastKey = key;
       const wanted = [];
@@ -2981,16 +2971,15 @@ function createSection(env) {
             wanted.push(pubkey);
         const first = others.find((pubkey) => HEX_KEY.test(pubkey));
         const title = chatTitle(state, chat, profiles);
-        const unread = shownUnread(chat, unreadMarks);
         return {
           id: chat.id,
           label: title,
           icon: h(RowIcon, {
             name: title,
             src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0,
-            unread: !cards && unread > 0
+            unread: !cards && chat.unread > 0
           }),
-          ...cards && unread > 0 && !extra ? { count: unread } : {},
+          ...cards && chat.unread > 0 && !extra ? { count: chat.unread } : {},
           ...extra
         };
       };
@@ -3004,7 +2993,7 @@ function createSection(env) {
       rows = [
         ...ordered(invites.map((chat) => ({ ...row(chat, { status: "Invite" }), at: chat.at }))),
         ...ordered(
-          chats.filter((chat) => filter === "all" || shownUnread(chat, unreadMarks) > 0).map((chat) => ({ ...row(chat), at: chat.at }))
+          chats.filter((chat) => filter === "all" || chat.unread > 0).map((chat) => ({ ...row(chat), at: chat.at }))
         )
       ].map(({ at, ...shown }) => shown);
       if (!invites.length && !chats.length)
@@ -3726,6 +3715,9 @@ function createWorking(env) {
 }
 
 // src/conversation/menu-items.js
+function readStateItem(chat, latestId, session) {
+  return chat.unread > 0 ? { label: "Mark as read", icon: "mailOpened", onSelect: () => void session()?.markRead(chat.id, true) } : { label: "Mark as unread", icon: "mail", disabled: !latestId, onSelect: () => session()?.markUnread(chat.id, latestId) };
+}
 function tidy(items) {
   const out = [];
   for (const item of items) {
@@ -3763,7 +3755,7 @@ var MUTES = [
   { label: "Until I turn it back on", duration: "forever", ms: 0 }
 ];
 function createChatActions(env) {
-  const { ctx, React, h, kit, store, prefs, setUnreadMark, setClosed, pageTarget, Svg, Avatar, Button, DotsIcon, toolbarLook, mutedChats, isMuted, setMuted, copy, toast, subtle, danger } = env;
+  const { ctx, React, h, kit, store, setClosed, pageTarget, Svg, Avatar, Button, DotsIcon, toolbarLook, mutedChats, isMuted, setMuted, copy, toast, subtle, danger } = env;
   const UsersIcon = () => h(
     Svg,
     { size: 16 },
@@ -3927,7 +3919,6 @@ function createChatActions(env) {
   function ChatMenu({ chat, title, invited, people, me }) {
     const ui = kit();
     React.useSyncExternalStore(mutedChats.subscribe, mutedChats.get);
-    const { unreadMarks } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const [dialog, setDialog] = React.useState(null);
     const session = () => env.session;
     const report = async (work, done) => {
@@ -3963,7 +3954,7 @@ function createChatActions(env) {
           return problem;
         }, `Unmuted ${title}`)
       } : { kind: "submenu", label: "Mute", icon: "bellOff", items: muteItems }),
-      !invited && (shownUnread(chat, unreadMarks) ? { label: "Mark as read", icon: "mailOpened", onSelect: () => void session()?.markRead(chat.id) } : { label: "Mark as unread", icon: "mail", onSelect: () => setUnreadMark(chat.id, true) }),
+      !invited && readStateItem(chat, store.get().messages[chat.id]?.at(-1)?.id, session),
       {
         label: "Copy link",
         icon: "link",
@@ -4703,7 +4694,7 @@ function createEntries(env) {
     if (state.phase !== "ready") return [];
     const relay = relaySession();
     const community = activeCommunity();
-    const { untagged, unreadMarks } = prefs.get();
+    const { untagged } = prefs.get();
     const visible = (chat) => inView(chat, community, untagged) || everywhere && !!chat.community;
     const elsewhere = (chat) => everywhere && !inView(chat, community, untagged) ? chat.community : void 0;
     const invited = new Set(state.invites.map((invite) => invite.id));
@@ -4722,7 +4713,7 @@ function createEntries(env) {
         names: people.map((pubkey) => personName(profiles, pubkey)),
         // Hidden with Hide conversation; opening it unhides it.
         hidden,
-        unread: invite || hidden ? 0 : shownUnread(chat, unreadMarks),
+        unread: invite || hidden ? 0 : chat.unread,
         muted: isMuted(chat.id),
         src: first ? avatarSrc(relay, profiles.get(first)?.picture) : void 0
       };

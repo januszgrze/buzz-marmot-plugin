@@ -1,10 +1,12 @@
 // Unit tests for the conversation header's chat menu: its items on hosts with
-// and without Buzz's `ui.Menu`, the device state behind Mark as unread,
-// Close conversation and Copy link, and bringing hidden chats back.
+// and without Buzz's `ui.Menu`, Mark as unread sharing the message menu's mark,
+// the device state behind Close conversation and Copy link, and bringing hidden
+// chats back.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { kitItems, menuEntries, tidy } from "../src/conversation/menu-items.js";
-import { chatRow, hiddenRow, isClosed, isHiddenChat, reconcileHidden, resurfaces, shownUnread } from "../src/marmot/rows.js";
+import { kitItems, menuEntries, readStateItem, tidy } from "../src/conversation/menu-items.js";
+import { chatRow, hiddenRow, hiddenSince, isClosed, isHiddenChat, reconcileHidden, resurfaces } from "../src/marmot/rows.js";
+import { heldCount, unreadFrom, withHeld } from "../src/marmot/unread.js";
 import { chatLink } from "../src/shared/hooks.js";
 import { createPrefs } from "../src/shared/prefs.js";
 import { createStore } from "../src/shared/store.js";
@@ -75,10 +77,30 @@ test("menuEntries feeds openMenu, in Buzz's danger tone", () => {
   assert.equal(entries[3].tone, "danger");
 });
 
-test("a chat marked unread shows one unread until wn counts more", () => {
-  assert.equal(shownUnread({ id: GROUP, unread: 0 }, []), 0);
-  assert.equal(shownUnread({ id: GROUP, unread: 0 }, [GROUP]), 1);
-  assert.equal(shownUnread({ id: GROUP, unread: 4 }, [GROUP]), 4);
+test("the header's Mark as unread is the message menu's mark, from the chat's latest message", () => {
+  const calls = [];
+  const session = () => ({
+    markUnread: (...args) => calls.push(["markUnread", ...args]),
+    markRead: (...args) => calls.push(["markRead", ...args]),
+  });
+  const unread = readStateItem({ id: GROUP, unread: 0 }, "m2", session);
+  assert.equal(unread.label, "Mark as unread");
+  assert.equal(unread.disabled, false);
+  unread.onSelect();
+  // What the session then holds: the chat shows unread, and so does the
+  // latest message's own "…" menu.
+  const messages = [{ id: "m1", own: false }, { id: "m2", own: true }];
+  const held = { [GROUP]: { from: "m2", count: heldCount(messages, "m2") } };
+  const [marked] = withHeld([{ id: GROUP, unread: 0 }], held);
+  assert.equal(unreadFrom(messages, held[GROUP], "m2"), true);
+  const read = readStateItem(marked, "m2", session);
+  assert.equal(read.label, "Mark as read");
+  read.onSelect();
+  assert.deepEqual(calls, [
+    ["markUnread", GROUP, "m2"],
+    ["markRead", GROUP, true],
+  ]);
+  assert.equal(readStateItem({ id: GROUP, unread: 0 }, undefined, session).disabled, true);
 });
 
 test("a closed chat comes back with its next activity", () => {
@@ -96,7 +118,7 @@ test("chatLink is a buzz://plugin link to the chat's page route", () => {
   assert.deepEqual(Object.fromEntries(url.searchParams), { id: "marmot.chats", page: "chats", "route.chat": GROUP });
 });
 
-test("unread marks and closed chats persist on this device", (t) => {
+test("closed chats persist on this device", (t) => {
   const saved = new Map();
   const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", {
@@ -105,21 +127,16 @@ test("unread marks and closed chats persist on this device", (t) => {
   });
   t.after(() => (before ? Object.defineProperty(globalThis, "localStorage", before) : delete globalThis.localStorage));
   const first = createPrefs({});
-  first.setUnreadMark(GROUP, true);
-  first.setUnreadMark(GROUP, true);
   first.setClosed(GROUP, 42);
   const again = createPrefs({});
-  assert.deepEqual(again.prefs.get().unreadMarks, [GROUP]);
   assert.deepEqual(again.prefs.get().closed, { [GROUP]: 42 });
-  again.setUnreadMark(GROUP, false);
   again.setClosed(GROUP, null);
-  assert.deepEqual(createPrefs({}).prefs.get(), { ...again.prefs.get(), unreadMarks: [], closed: {} });
+  assert.deepEqual(createPrefs({}).prefs.get(), { ...again.prefs.get(), closed: {} });
 });
 
 test("marking a chat unread raises no new-message alert", () => {
   const submitted = [];
   const store = createStore({ phase: "ready", chats: [{ id: GROUP, unread: 0, at: 1 }], invites: [] });
-  let marked = false;
   const env = {
     ctx: {
       reflect: { get: () => ({ register: () => ({ submit: async (alert) => submitted.push(alert) }) }) },
@@ -129,14 +146,14 @@ test("marking a chat unread raises no new-message alert", () => {
     isMuted: () => false,
     pageTarget: (params) => params,
     allEntries: (state) =>
-      state.chats.map((chat) => ({ id: chat.id, chat, title: "Chat", unread: shownUnread(chat, marked ? [chat.id] : []) })),
+      state.chats.map((chat) => ({ id: chat.id, chat, title: "Chat", unread: chat.unread })),
   };
   createAlerts(env);
   store.set({ chats: [{ id: GROUP, unread: 0, at: 1 }] });
-  marked = true;
-  store.set({ chats: [{ id: GROUP, unread: 0, at: 1 }] });
+  const held = { [GROUP]: { from: "m1", count: 1 } };
+  store.set({ chats: withHeld([{ id: GROUP, unread: 0, at: 1 }], held) });
   assert.equal(submitted.length, 0);
-  store.set({ chats: [{ id: GROUP, unread: 1, at: 2 }] });
+  store.set({ chats: withHeld([{ id: GROUP, unread: 1, at: 2 }], held) });
   assert.equal(submitted.length, 1);
 });
 
@@ -192,8 +209,9 @@ test("Hidden conversations lists hidden chats by name and opens the one picked",
 });
 
 test("search lists hidden chats, which stay quiet and uncounted while hidden", () => {
-  const store = createStore({ phase: "ready", chats: [], invites: [], hidden: [], members: {}, directory: {} });
-  const prefs = createStore({ untagged: true, unreadMarks: [GROUP] });
+  // Marked unread before it was hidden: still no count while hidden.
+  const store = createStore({ phase: "ready", chats: [], invites: [], hidden: [], held: { [GROUP]: { from: "m1", count: 2 } }, members: {}, directory: {} });
+  const prefs = createStore({ untagged: true });
   const env = {
     ctx: { relay: { subscribe: () => noop } },
     store,
@@ -238,6 +256,13 @@ test("a message from someone else since hiding brings a chat back; older ones an
   assert.equal(resurfaces(row({ last_message: { message_id_hex: "m2", sender: ME, kind: 9 } }), since, ME), false);
   // Someone else wrote, then I replied from another device.
   assert.equal(resurfaces(row({ unread_count: 4, last_message: { message_id_hex: "m3", sender: ME, kind: 9 } }), since, ME), true);
+});
+
+test("hiding a chat marked unread keeps wn's own count as its baseline", () => {
+  const row = chatRow(archivedRow({ archived: false, unread_count: 3 }));
+  const [marked] = withHeld([row], { [GROUP]: { from: "m1", count: 2 } });
+  assert.deepEqual(hiddenSince(marked, { from: "m1", count: 2 }), { lastId: "m1", unread: 3 });
+  assert.deepEqual(hiddenSince(row), { lastId: "m1", unread: 3 });
 });
 
 test("reconcileHidden keeps what each chat had when hidden and names the ones to bring back", () => {

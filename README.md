@@ -47,7 +47,8 @@ dev/strfry.conf        that relay's config
   **Members**, has an ⓘ that explains the experiment, and a "…" menu after
   Buzz's own conversation menu: **View chat details** (members and
   community), **Mute** (1 hour, 8 hours, 1 day, or until you turn it back
-  on), **Mark as unread** / **Mark as read**, **Copy link** (a
+  on), **Mark as unread** (from the chat's latest message, the same mark as a
+  message's own **Mark as unread** below) / **Mark as read**, **Copy link** (a
   `buzz://plugin` link that opens the chat), **Rename…**, **Copy my Marmot
   ID**, **Close conversation** (out of the sidebar until its next message),
   **Hide conversation…** (archived in wn: out of the sidebar, quiet, and not
@@ -57,9 +58,8 @@ dev/strfry.conf        that relay's config
   already had, and your own from another device, don't. Hidden chats are
   listed under **Hidden conversations** in the Encrypted messages "…" menu,
   and in search marked Hidden; opening one, there or from a link, shows it
-  again. Chats you left or declined never come back. Mark as unread
-  and Close are remembered on this device only: wn's read marker only moves
-  forward.
+  again. Chats you left or declined never come back. Close is remembered on
+  this device only.
 - **Message actions**: hovering a message shows Buzz's message toolbar, whose
   "…" menu has **Copy message** (the decrypted text, to this device's
   clipboard), **Mark as unread** (this device only: the chat stays unread from

@@ -1,6 +1,5 @@
 // The chats the active community shows, with their titles: what search and
 // the quick view read. Alerts and the Dock count read every community's.
-import { shownUnread } from "../marmot/rows.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createEntries(env) {
@@ -14,7 +13,7 @@ export function createEntries(env) {
     if (state.phase !== "ready") return [];
     const relay = relaySession();
     const community = activeCommunity();
-    const { untagged, unreadMarks } = prefs.get();
+    const { untagged } = prefs.get();
     // `everywhere` takes every community's chats; untagged ones stay opt-in.
     const visible = (chat) => inView(chat, community, untagged) || (everywhere && !!chat.community);
     const elsewhere = (chat) => (everywhere && !inView(chat, community, untagged) ? chat.community : undefined);
@@ -34,7 +33,7 @@ export function createEntries(env) {
         names: people.map((pubkey) => personName(profiles, pubkey)),
         // Hidden with Hide conversation; opening it unhides it.
         hidden,
-        unread: invite || hidden ? 0 : shownUnread(chat, unreadMarks),
+        unread: invite || hidden ? 0 : chat.unread,
         muted: isMuted(chat.id),
         src: first ? avatarSrc(relay, profiles.get(first)?.picture) : undefined,
       };

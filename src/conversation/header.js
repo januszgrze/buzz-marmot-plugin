@@ -58,7 +58,7 @@ export function createHeader(env) {
   const INFO_LINES = [
     "These chats are end-to-end encrypted with Marmot (MLS over Nostr), using MDK. Messages travel through Marmot relays, not the Buzz relay.",
     "It’s experimental: expect rough edges, and don’t rely on it for anything critical yet.",
-    "Please don’t use Forward on encrypted messages. It sends them again as plain text.",
+    "Forward sends a message only to another encrypted chat, never to a Buzz channel.",
   ];
 
   function Contribute({ relay }) {

@@ -4,7 +4,7 @@ import { INITIAL, createSession } from "./session.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createIdentity(env) {
-  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory, boundAccount, accountsOf, setAccounts, setUnreadMark } = env;
+  const { ctx, store, viewer, resetBinding, ensureBinding, loadDirectory, boundAccount, accountsOf, setAccounts } = env;
   let session = null;
   let sessionHome = null;
   Object.defineProperty(env, "session", { get: () => session, enumerable: true });
@@ -34,7 +34,6 @@ export function createIdentity(env) {
       author(from) {
         if (from && !store.get().directory[from]) void loadDirectory();
       },
-      read: (groupId) => setUnreadMark(groupId, false),
       // What each hidden chat had when hidden: group id -> { lastId, unread }.
       hidden: {
         get: () => accountsOf(me).hidden ?? {},

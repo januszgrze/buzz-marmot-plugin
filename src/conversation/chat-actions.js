@@ -3,9 +3,8 @@
 // button; without Menu the chat menu is the plugin's own DOM menu.
 import { NEW_CHAT } from "../shared/constants.js";
 import { chatLink } from "../shared/hooks.js";
-import { shownUnread } from "../marmot/rows.js";
 import { openMenu } from "../sidebar/menu.js";
-import { kitItems, menuEntries } from "./menu-items.js";
+import { kitItems, menuEntries, readStateItem } from "./menu-items.js";
 
 const MUTES = [
   { label: "For 1 hour", duration: "1h", ms: 3_600_000 },
@@ -16,7 +15,7 @@ const MUTES = [
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createChatActions(env) {
-  const { ctx, React, h, kit, store, prefs, setUnreadMark, setClosed, pageTarget, Svg, Avatar, Button, DotsIcon, toolbarLook, mutedChats, isMuted, setMuted, copy, toast, subtle, danger } = env;
+  const { ctx, React, h, kit, store, setClosed, pageTarget, Svg, Avatar, Button, DotsIcon, toolbarLook, mutedChats, isMuted, setMuted, copy, toast, subtle, danger } = env;
 
   const UsersIcon = () =>
     h(
@@ -199,7 +198,6 @@ export function createChatActions(env) {
   function ChatMenu({ chat, title, invited, people, me }) {
     const ui = kit();
     React.useSyncExternalStore(mutedChats.subscribe, mutedChats.get);
-    const { unreadMarks } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const [dialog, setDialog] = React.useState(null);
     const session = () => env.session;
     const report = async (work, done) => {
@@ -241,10 +239,7 @@ export function createChatActions(env) {
                 }, `Unmuted ${title}`),
             }
           : { kind: "submenu", label: "Mute", icon: "bellOff", items: muteItems }),
-      !invited &&
-        (shownUnread(chat, unreadMarks)
-          ? { label: "Mark as read", icon: "mailOpened", onSelect: () => void session()?.markRead(chat.id) }
-          : { label: "Mark as unread", icon: "mail", onSelect: () => setUnreadMark(chat.id, true) }),
+      !invited && readStateItem(chat, store.get().messages[chat.id]?.at(-1)?.id, session),
       {
         label: "Copy link",
         icon: "link",

@@ -3,6 +3,15 @@
 // `{ label, icon?, tone?, disabled?, onSelect }`, `{ kind: "submenu", label,
 // icon?, items }` or `{ kind: "separator" }`; `icon` names a MENU_GLYPHS glyph.
 
+/** Mark as read, or Mark as unread from the chat's latest message (`latestId`):
+ * the same device-local mark as a message's own "…" menu
+ * (src/marmot/unread.js), so both menus show one state. */
+export function readStateItem(chat, latestId, session) {
+  return chat.unread > 0
+    ? { label: "Mark as read", icon: "mailOpened", onSelect: () => void session()?.markRead(chat.id, true) }
+    : { label: "Mark as unread", icon: "mail", disabled: !latestId, onSelect: () => session()?.markUnread(chat.id, latestId) };
+}
+
 /** Drops falsy items and separators that would lead, trail or double up. */
 export function tidy(items) {
   const out = [];

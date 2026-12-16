@@ -39,8 +39,9 @@ export const isHiddenChat = (chat) =>
 /** A hidden chat's row: it counts no unread, so it never notifies. */
 export const hiddenRow = (row) => ({ ...row, unread: 0, hidden: true });
 
-/** What a chat had when it was hidden, to tell newer messages by. */
-export const hiddenSince = (row) => ({ lastId: row.lastId, unread: row.unread });
+/** What a chat had when it was hidden, to tell newer messages by: wn's own
+ * count, without what a mark (src/marmot/unread.js) adds on this device. */
+export const hiddenSince = (row, mark) => ({ lastId: row.lastId, unread: row.unread - (mark?.count ?? 0) });
 
 /** A message from someone else since `since` brings a hidden chat back, as a
  * new message resurfaces a hidden Buzz DM; the account's own, sent from
@@ -57,10 +58,6 @@ export function reconcileHidden(archived, seen, me) {
   const back = rows.filter((row) => resurfaces(row, seen[row.id], me)).map((row) => row.id);
   return { rows: rows.map(hiddenRow), since, back };
 }
-
-/** wn's unread count, or 1 for a chat marked unread on this device: wn's read
- * marker only moves forward. */
-export const shownUnread = (chat, marks) => chat.unread || (marks.includes(chat.id) ? 1 : 0);
 
 /** Out of the sidebar until its next activity, as Buzz closes a DM. */
 export const isClosed = (chat, closed) => typeof closed[chat.id] === "number" && chat.at <= closed[chat.id];

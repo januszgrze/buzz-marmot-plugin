@@ -364,7 +364,6 @@ export function createSession(host, home, store, hooks) {
       if (!force) return;
       hold(groupId, null);
     }
-    hooks.read?.(groupId);
     set((s) => ({
       chats: s.chats.map((chat) => (chat.id === groupId && chat.unread ? { ...chat, unread: 0 } : chat)),
     }));
@@ -480,7 +479,7 @@ export function createSession(host, home, store, hooks) {
     });
   const archive = (groupId) => {
     const row = store.get().chats.find((chat) => chat.id === groupId);
-    if (row && hooks.hidden) hooks.hidden.set({ ...hooks.hidden.get(), [groupId]: hiddenSince(row) });
+    if (row && hooks.hidden) hooks.hidden.set({ ...hooks.hidden.get(), [groupId]: hiddenSince(row, store.get().held[groupId]) });
     return leaveOrArchive(["chats", "archive", groupId], groupId);
   };
   // Opening a hidden chat brings it back, as an open unhides a Buzz DM, and
