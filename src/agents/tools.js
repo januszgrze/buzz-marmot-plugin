@@ -8,13 +8,13 @@ const MAX_TEXT_BYTES = 32 * 1024;
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createAgentTools(env) {
-  const { ctx, store, prefs, viewer, buzzOf } = env;
+  const { ctx, store, agentsAllowed, viewer, buzzOf } = env;
   const agents = ctx.reflect.get("agents");
   if (typeof agents?.addTool !== "function") return {};
 
   /** The running session, or a tool error saying why there is none. */
   function ready(client) {
-    if (!viewer() || prefs.get().agentsOwner !== viewer())
+    if (!agentsAllowed(viewer()))
       throw new Error(
         "Encrypted chats are closed to agents. Your owner can allow it in Settings → Plugins → Encrypted chats.",
       );

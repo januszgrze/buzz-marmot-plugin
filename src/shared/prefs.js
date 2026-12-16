@@ -12,11 +12,11 @@ export function createPrefs(env) {
         filter: saved.filter === "unreads" ? "unreads" : "all",
         sort: saved.sort === "alpha" ? "alpha" : "recent",
         untagged: saved.untagged === true,
-        // The Buzz identity (hex pubkey) that let its agents in, or "".
-        agentsOwner: typeof saved.agentsOwner === "string" ? saved.agentsOwner : "",
+        // The Buzz identities (hex pubkeys) on this device that let their agents in.
+        agentsOwners: Array.isArray(saved.agentsOwners) ? saved.agentsOwners.filter((key) => typeof key === "string") : [],
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false, agentsOwner: "" };
+      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [] };
     }
   };
   const prefs = createStore(readPrefs());
@@ -25,6 +25,12 @@ export function createPrefs(env) {
     try {
       globalThis.localStorage?.setItem(PREFS_KEY, JSON.stringify(prefs.get()));
     } catch {}
+  };
+  const agentsAllowed = (owner) => Boolean(owner) && prefs.get().agentsOwners.includes(owner);
+  const setAgentsAllowed = (owner, allowed) => {
+    if (!owner) return;
+    const others = prefs.get().agentsOwners.filter((key) => key !== owner);
+    setPref({ agentsOwners: allowed ? [...others, owner] : others });
   };
   // Chats muted on this device: group id -> until (ms), or 0 for always.
   // wn keeps its own copy; this one lets the plugin's alerts stay quiet.
@@ -52,5 +58,5 @@ export function createPrefs(env) {
       globalThis.localStorage?.setItem(MUTED_KEY, JSON.stringify(next));
     } catch {}
   };
-  return { PREFS_KEY, readPrefs, prefs, setPref, mutedChats, isMuted, setMuted };
+  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, mutedChats, isMuted, setMuted };
 }

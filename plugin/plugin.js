@@ -573,11 +573,11 @@ function createSession(host, home, store, hooks) {
 var MAX_READ = 200;
 var MAX_TEXT_BYTES = 32 * 1024;
 function createAgentTools(env) {
-  const { ctx, store, prefs, viewer, buzzOf } = env;
+  const { ctx, store, agentsAllowed, viewer, buzzOf } = env;
   const agents = ctx.reflect.get("agents");
   if (typeof agents?.addTool !== "function") return {};
   function ready(client) {
-    if (!viewer() || prefs.get().agentsOwner !== viewer())
+    if (!agentsAllowed(viewer()))
       throw new Error(
         "Encrypted chats are closed to agents. Your owner can allow it in Settings → Plugins → Encrypted chats."
       );
@@ -1605,11 +1605,11 @@ function createPrefs(env) {
         filter: saved.filter === "unreads" ? "unreads" : "all",
         sort: saved.sort === "alpha" ? "alpha" : "recent",
         untagged: saved.untagged === true,
-        // The Buzz identity (hex pubkey) that let its agents in, or "".
-        agentsOwner: typeof saved.agentsOwner === "string" ? saved.agentsOwner : ""
+        // The Buzz identities (hex pubkeys) on this device that let their agents in.
+        agentsOwners: Array.isArray(saved.agentsOwners) ? saved.agentsOwners.filter((key) => typeof key === "string") : []
       };
     } catch {
-      return { filter: "all", sort: "recent", untagged: false, agentsOwner: "" };
+      return { filter: "all", sort: "recent", untagged: false, agentsOwners: [] };
     }
   };
   const prefs = createStore(readPrefs());
@@ -1619,6 +1619,12 @@ function createPrefs(env) {
       globalThis.localStorage?.setItem(PREFS_KEY, JSON.stringify(prefs.get()));
     } catch {
     }
+  };
+  const agentsAllowed = (owner) => Boolean(owner) && prefs.get().agentsOwners.includes(owner);
+  const setAgentsAllowed = (owner, allowed) => {
+    if (!owner) return;
+    const others = prefs.get().agentsOwners.filter((key) => key !== owner);
+    setPref({ agentsOwners: allowed ? [...others, owner] : others });
   };
   const MUTED_KEY = "marmot.chats:muted";
   const mutedChats = createStore({
@@ -1645,7 +1651,7 @@ function createPrefs(env) {
     } catch {
     }
   };
-  return { PREFS_KEY, readPrefs, prefs, setPref, mutedChats, isMuted, setMuted };
+  return { PREFS_KEY, readPrefs, prefs, setPref, agentsAllowed, setAgentsAllowed, mutedChats, isMuted, setMuted };
 }
 
 // src/people/resolve.js
@@ -2212,7 +2218,7 @@ function createSection(env) {
 
 // src/settings/settings.js
 function createSettings(env) {
-  const { ctx, React, h, kit, viewer, prefs, setPref, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
+  const { ctx, React, h, kit, viewer, prefs, agentsAllowed, setAgentsAllowed, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
   const CopyIcon = () => h(
     Svg,
     { size: 16 },
@@ -2256,7 +2262,7 @@ function createSettings(env) {
           trailing: h(Switch, {
             "aria-label": AGENTS_TITLE,
             checked: agents,
-            onCheckedChange: (checked) => setPref({ agentsOwner: checked ? viewer() : "" })
+            onCheckedChange: (checked) => setAgentsAllowed(viewer(), checked)
           })
         })
       )
@@ -2265,9 +2271,9 @@ function createSettings(env) {
   function MarmotSettings() {
     const state = useStore();
     const relay = useRelaySession();
-    const { agentsOwner } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
+    React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const me = viewer();
-    const agents = Boolean(me) && agentsOwner === me;
+    const agents = agentsAllowed(me);
     const profiles = useProfiles(relay, me ? [me] : []);
     const found = me ? profiles.get(me) : void 0;
     const profile = found && { ...found, picture: avatarSrc(relay, found.picture) };
@@ -2286,7 +2292,7 @@ function createSettings(env) {
         h("input", {
           type: "checkbox",
           checked: agents,
-          onChange: (event) => setPref({ agentsOwner: event.target.checked ? me : "" })
+          onChange: (event) => setAgentsAllowed(me, event.target.checked)
         }),
         h(
           "span",

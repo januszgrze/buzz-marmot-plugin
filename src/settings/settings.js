@@ -4,7 +4,7 @@ import { MARMOT_RELAYS } from "../shared/constants.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createSettings(env) {
-  const { ctx, React, h, kit, viewer, prefs, setPref, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
+  const { ctx, React, h, kit, viewer, prefs, agentsAllowed, setAgentsAllowed, useStore, useRelaySession, useProfiles, avatarSrc, copy, subtle, bindingText, abbreviated, MarmotIdCard, Avatar, IconButton, LockIcon, Svg, Loading } = env;
 
   const CopyIcon = () =>
     h(
@@ -61,7 +61,7 @@ export function createSettings(env) {
             trailing: h(Switch, {
               "aria-label": AGENTS_TITLE,
               checked: agents,
-              onCheckedChange: (checked) => setPref({ agentsOwner: checked ? viewer() : "" }),
+              onCheckedChange: (checked) => setAgentsAllowed(viewer(), checked),
             }),
           }),
       ),
@@ -71,9 +71,9 @@ export function createSettings(env) {
   function MarmotSettings() {
     const state = useStore();
     const relay = useRelaySession();
-    const { agentsOwner } = React.useSyncExternalStore(prefs.subscribe, prefs.get);
+    React.useSyncExternalStore(prefs.subscribe, prefs.get);
     const me = viewer();
-    const agents = Boolean(me) && agentsOwner === me;
+    const agents = agentsAllowed(me);
     const profiles = useProfiles(relay, me ? [me] : []);
     const found = me ? profiles.get(me) : undefined;
     const profile = found && { ...found, picture: avatarSrc(relay, found.picture) };
@@ -95,7 +95,7 @@ export function createSettings(env) {
           h("input", {
             type: "checkbox",
             checked: agents,
-            onChange: (event) => setPref({ agentsOwner: event.target.checked ? me : "" }),
+            onChange: (event) => setAgentsAllowed(me, event.target.checked),
           }),
           h(
             "span",
