@@ -2883,14 +2883,14 @@ function createEntries(env) {
 
 // src/surfaces/alerts.js
 function createAlerts(env) {
-  const { ctx, store, isMuted, pageTarget, allEntries, subscribeEntries, unreadCount } = env;
+  const { ctx, store, isMuted, pageTarget, entries, allEntries, subscribeEntries, unreadCount } = env;
   const notifications = ctx.reflect.get("notifications");
   if (!notifications) return {};
   if (typeof notifications.dockBadge === "function") {
     try {
       notifications.dockBadge({
         id: "unread",
-        count: (allows) => unreadCount(allEntries(), (item) => allows(pageTarget({ chat: item.id }))),
+        count: (allows) => unreadCount(entries(), (item) => allows(pageTarget({ chat: item.id }))),
         subscribe: subscribeEntries
       });
     } catch {

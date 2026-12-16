@@ -3,7 +3,7 @@ import { INITIAL } from "../marmot/session.js";
 
 /** Builds this feature on the plugin's shared `env` (see src/main.js). */
 export function createAlerts(env) {
-  const { ctx, store, isMuted, pageTarget, allEntries, subscribeEntries, unreadCount } = env;
+  const { ctx, store, isMuted, pageTarget, entries, allEntries, subscribeEntries, unreadCount } = env;
   const notifications = ctx.reflect.get("notifications");
   if (!notifications) return {};
 
@@ -11,7 +11,7 @@ export function createAlerts(env) {
     try {
       notifications.dockBadge({
         id: "unread",
-        count: (allows) => unreadCount(allEntries(), (item) => allows(pageTarget({ chat: item.id }))),
+        count: (allows) => unreadCount(entries(), (item) => allows(pageTarget({ chat: item.id }))),
         subscribe: subscribeEntries,
       });
     } catch {}

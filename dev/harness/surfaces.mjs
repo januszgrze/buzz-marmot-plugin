@@ -51,7 +51,7 @@ export async function checkSurfaces(peerGroup) {
   peer("messages", "send", "--group", peerGroup, "words while in another community");
   const far = await waitFor("an OS notification from another community", () => alertsFor(peerGroup)[away], 60_000);
   if (!far.title.includes("community-a.test")) throw new Error(`the notification doesn't name its community: ${far.title}`);
-  if (dock.count(() => true) < 2) throw new Error("the Dock count leaves out another community's chat");
+  if (dock.count(() => true) !== 0) throw new Error("the Dock count includes another community's chat");
   switchCommunity(COMMUNITY_A);
   log("notification from another community:", far.title);
 
@@ -71,11 +71,12 @@ export async function checkSurfaces(peerGroup) {
   await waitFor("the mute toast", () => toasts.some((t) => /^Muted/.test(t.message)), 30_000);
   await leaveChat();
   const muted = alertsFor(peerGroup).length;
+  const quiet = dock.count(() => true);
   peer("messages", "send", "--group", peerGroup, "while muted");
   await waitFor("the muted message to arrive", () => rows().find((row) => row.id === peerGroup)?.icon?.props?.unread, 60_000);
   await sleep(1_000);
   if (alertsFor(peerGroup).length !== muted) throw new Error("a muted chat still notified");
-  if (dock.count(() => true) !== 0) throw new Error("a muted chat still counts on the Dock");
+  if (dock.count(() => true) !== quiet) throw new Error("a muted chat still counts on the Dock");
   openRow(peerGroup);
   await choose("Unmute notifications");
   await waitFor("the unmute toast", () => toasts.some((t) => /^Unmuted/.test(t.message)), 30_000);
