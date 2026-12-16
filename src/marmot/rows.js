@@ -24,12 +24,48 @@ export function chatRow(chat) {
   };
 }
 
+/** A wn message: a raw record (`messages list`/`subscribe`) or a timeline row
+ * (`messages timeline list`), which adds the reply preview and reactions. */
 export function messageRow(message) {
+  const preview = message.reply_preview;
   return {
     id: message.message_id,
     from: message.from,
     own: message.direction === "sent",
     text: message.plaintext ?? "",
-    at: message.received_at || message.recorded_at || 0,
+    at: message.received_at || message.timeline_at || message.recorded_at || 0,
+    // A raw reply names its parent in a `q` tag, as wn sends it.
+    replyTo: message.reply_to_message_id ?? tagged(message.tags, "q") ?? null,
+    quote: preview?.message_id_hex
+      ? { id: preview.message_id_hex, from: preview.sender, text: preview.plaintext ?? "" }
+      : null,
+    reactions: reactionRows(message.reactions),
   };
+}
+
+const tagged = (tags, name) =>
+  Array.isArray(tags) ? tags.find((tag) => Array.isArray(tag) && tag[0] === name && tag[1])?.[1] : undefined;
+
+/** `reactions` with `me` added to or taken from `emoji`'s senders. */
+export function toggled(reactions, emoji, me, adding) {
+  const next = reactions
+    .map((r) => (r.emoji === emoji ? { ...r, senders: r.senders.filter((s) => s !== me) } : r))
+    .filter((r) => r.senders.length);
+  if (!adding) return next;
+  const at = next.findIndex((r) => r.emoji === emoji);
+  return at < 0
+    ? [...next, { emoji, senders: [me] }]
+    : next.map((r, index) => (index === at ? { ...r, senders: [...r.senders, me] } : r));
+}
+
+/** wn's reaction summary as `[{ emoji, senders }]`, in the order each emoji
+ * was first used. */
+export function reactionRows(summary) {
+  const first = new Map();
+  for (const each of summary?.user_reactions ?? [])
+    if (!first.has(each.emoji) || each.reacted_at < first.get(each.emoji)) first.set(each.emoji, each.reacted_at);
+  return Object.entries(summary?.by_emoji ?? {})
+    .filter(([emoji, senders]) => emoji && Array.isArray(senders) && senders.length)
+    .map(([emoji, senders]) => ({ emoji, senders: [...new Set(senders)] }))
+    .sort((a, b) => (first.get(a.emoji) ?? Number.MAX_SAFE_INTEGER) - (first.get(b.emoji) ?? Number.MAX_SAFE_INTEGER));
 }

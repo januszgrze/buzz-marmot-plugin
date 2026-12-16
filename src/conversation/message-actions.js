@@ -196,7 +196,7 @@ export function createMessageActions(env) {
           "--floating-inset": "var(--space-half)",
         },
       },
-      tools,
+      tools?.(setOpen),
       h(ToolButton, { label: "More message actions", icon: DotsIcon, buttonRef: more, "aria-haspopup": "menu", onClick: toggle }),
     );
   }
@@ -206,14 +206,64 @@ export function createMessageActions(env) {
   let native;
   const CHECK_MS = 300;
 
-  /** A message row, with the plugin's toolbar where Buzz shows none. */
-  function MessageFrame({ actions, tools, children }) {
+  /** Where the message's bubble sits in its row, for what the plugin adds
+   * beside it: from the row's start, or its end for your own bubbles. */
+  function useEdges(ref, measure) {
+    const [edges, setEdges] = React.useState(null);
+    React.useLayoutEffect(() => {
+      const frame = ref.current;
+      if (!measure || !frame) return undefined;
+      const read = () => {
+        const anchor = frame.querySelector("[data-message-action-anchor]");
+        if (!anchor) return;
+        const box = frame.getBoundingClientRect();
+        const at = anchor.getBoundingClientRect();
+        const end = !!frame.querySelector("[data-viewer-message]");
+        setEdges((now) => {
+          const next = { start: Math.round(at.left - box.left), end: Math.round(box.right - at.right), own: end };
+          return now && now.start === next.start && now.end === next.end && now.own === next.own ? now : next;
+        });
+      };
+      read();
+      const observer = typeof ResizeObserver === "function" ? new ResizeObserver(read) : null;
+      observer?.observe(frame);
+      return () => observer?.disconnect();
+    }, [measure]);
+    return edges;
+  }
+
+  const beside = (edges, order) => ({
+    order,
+    display: "flex",
+    justifyContent: edges?.own ? "flex-end" : "flex-start",
+    paddingInlineStart: edges && !edges.own ? edges.start : 0,
+    paddingInlineEnd: edges?.own ? edges.end : 0,
+  });
+
+  /** A message row, with the plugin's toolbar where Buzz shows none, and
+   * what the plugin adds around the message: `above` it (a reply's quote)
+   * and `below` it (reactions). */
+  function MessageFrame({ actions, tools, above, below, children }) {
     const ref = React.useRef(null);
     const [near, setNear] = React.useState(false);
     const [open, setOpen] = React.useState(false);
     const [own, setOwn] = React.useState(false);
     const [place, setPlace] = React.useState(null);
     const shown = !!actions && own && (near || open);
+    const edges = useEdges(ref, !!(above || below));
+    // Buzz's row holds its day divider and the message; flattening it lets a
+    // quote sit between the two.
+    React.useLayoutEffect(() => {
+      const row = ref.current?.querySelector(":scope > [data-message-id]");
+      const message = row?.lastElementChild;
+      if (!row || !message) return undefined;
+      row.style.display = above ? "contents" : "";
+      message.style.order = above ? "2" : "";
+      return () => {
+        row.style.display = "";
+        message.style.order = "";
+      };
+    }, [!!above]);
     React.useEffect(() => {
       if (!near || !actions || native === true) return undefined;
       if (native === false) setOwn(true);
@@ -240,13 +290,15 @@ export function createMessageActions(env) {
       "div",
       {
         ref,
-        style: { position: "relative" },
+        style: { position: "relative", ...(above && { display: "flex", flexDirection: "column" }) },
         onPointerEnter: () => setNear(true),
         onPointerLeave: () => setNear(false),
         onFocus: () => setNear(true),
         onBlur: (event) => !event.currentTarget.contains(event.relatedTarget) && setNear(false),
       },
       children,
+      above && h("div", { style: beside(edges, 1) }, above),
+      below && h("div", { style: beside(edges, 3) }, below),
       shown && place && h(FallbackBar, { actions, place, tools, setOpen }),
     );
   }

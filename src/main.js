@@ -38,6 +38,7 @@ import { createToField } from "./new-chat/to-field.js";
 import { createWorking } from "./conversation/working.js";
 import { createChatActions } from "./conversation/chat-actions.js";
 import { createMessageActions } from "./conversation/message-actions.js";
+import { createReactions } from "./conversation/reactions.js";
 import { createEntries } from "./surfaces/entries.js";
 import { createAlerts } from "./surfaces/alerts.js";
 import { createJump } from "./surfaces/jump.js";
@@ -82,6 +83,7 @@ export function apply(ctx) {
     createAgentActivity,
     createWorking,
     createMessageActions,
+    createReactions,
     createTimeline,
     createHeader,
     createConversation,

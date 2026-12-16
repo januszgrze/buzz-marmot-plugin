@@ -1,6 +1,6 @@
 // One identity's wn session: daemon lifecycle, account, feeds, polling and chat actions.
 import { errorText, failure, sleep } from "./envelope.js";
-import { chatRow, messageRow, otherMembers } from "./rows.js";
+import { chatRow, messageRow, otherMembers, toggled } from "./rows.js";
 import { createRunner } from "./runner.js";
 import { heldCount, readHeld, saveHeld, withHeld } from "./unread.js";
 import { CHAT_KIND, COMMUNITY_TAG, CREATE_ATTEMPTS, HEX, HEX_KEY, HISTORY_LIMIT, MARMOT_RELAYS, POLL_MS, RELAY_SETTLE_MS, STREAM_RESTART_MS } from "../shared/constants.js";
@@ -241,16 +241,26 @@ export function createSession(host, home, store, hooks) {
     }
   }
 
+  /** The chat's timeline, where wn has already folded reactions, replies and
+   * deletions into the messages; a wn without it lists the raw messages. */
   async function loadMessages(groupId) {
-    const listed = await wn.run(
-      as("messages", "list", groupId, "--limit", HISTORY_LIMIT),
-    );
+    let listed = await wn.run(as("messages", "timeline", "list", groupId, "--limit", HISTORY_LIMIT));
+    if (!listed.ok && !stopped) listed = await wn.run(as("messages", "list", groupId, "--limit", HISTORY_LIMIT));
     if (stopped) return;
     if (!listed.ok) return set({ notice: errorText(listed.error) });
     const rows = listed.result.messages
-      .filter((m) => m.kind === CHAT_KIND)
+      .filter((m) => m.kind === CHAT_KIND && !m.deleted)
       .map(messageRow);
     set((s) => ({ messages: { ...s.messages, [groupId]: rows } }));
+  }
+
+  const reloads = new Map();
+  function reloadSoon(groupId) {
+    clearTimeout(reloads.get(groupId));
+    reloads.set(groupId, setTimeout(() => {
+      reloads.delete(groupId);
+      void loadMessages(groupId);
+    }, 250));
   }
 
   async function loadMembers(groupId) {
@@ -293,8 +303,9 @@ export function createSession(host, home, store, hooks) {
             appendMessage(groupId, result.message);
             hooks.author(result.message.from);
             if (viewing(groupId)) void markRead(groupId);
-          } else if (result?.type === "message_delete") {
-            void loadMessages(groupId);
+          } else if (result?.type === "message" || result?.type === "message_delete") {
+            // Reactions (kind 7), their removal and deletions (kind 5), edits.
+            reloadSoon(groupId);
           }
         },
         () => {
@@ -368,13 +379,47 @@ export function createSession(host, home, store, hooks) {
     set({ selected: null });
   }
 
-  async function send(groupId, text) {
-    const sent = await wn.run(as("messages", "send", "--group", groupId, text));
+  /** Sends `text`, as a reply to message `replyTo` when given. */
+  async function send(groupId, text, replyTo) {
+    const reply = replyTo ? ["--reply-to", replyTo] : [];
+    const sent = await wn.run(as("messages", "send", "--group", groupId, ...reply, text));
     if (!sent.ok) return errorText(sent.error);
     // Own sends never arrive on the subscription; read them back.
     await loadMessages(groupId);
     scheduleRefresh();
     return null;
+  }
+
+  let reacting = Promise.resolve();
+  /** Adds or removes this account's `emoji` on a message, shown at once. wn's
+   * unreact drops all of one's reactions to a message, so the others are sent
+   * again after it. Toggles run one at a time. */
+  function toggleReaction(groupId, messageId, emoji) {
+    const me = account()?.id;
+    const message = store.get().messages[groupId]?.find((m) => m.id === messageId);
+    if (!me || !message || stopped) return Promise.resolve("Marmot is not ready yet.");
+    const mine = message.reactions.filter((r) => r.senders.includes(me)).map((r) => r.emoji);
+    const adding = !mine.includes(emoji);
+    set((s) => ({
+      messages: {
+        ...s.messages,
+        [groupId]: s.messages[groupId].map((m) =>
+          m.id === messageId ? { ...m, reactions: toggled(m.reactions, emoji, me, adding) } : m,
+        ),
+      },
+    }));
+    const steps = adding ? [["react", emoji]] : [["unreact"], ...mine.filter((e) => e !== emoji).map((e) => ["react", e])];
+    const work = reacting.then(async () => {
+      for (const [verb, ...rest] of steps) {
+        const done = await wn.run(as("messages", verb, groupId, messageId, ...rest));
+        if (!done.ok) return errorText(done.error);
+      }
+      return null;
+    });
+    reacting = work.then(async () => {
+      if (!stopped) await loadMessages(groupId);
+    });
+    return work;
   }
 
   /** Whether `key` (hex) is a Marmot account with a fetchable KeyPackage on
@@ -528,7 +573,8 @@ export function createSession(host, home, store, hooks) {
             .slice(-limit)
             .map(messageRow),
         })),
-      send: (groupId, text) => result(["messages", "send", "--group", groupId, text], () => ({})),
+      send: (groupId, text, replyTo) =>
+        result(["messages", "send", "--group", groupId, ...(replyTo ? ["--reply-to", replyTo] : []), text], () => ({})),
     };
   }
 
@@ -536,6 +582,7 @@ export function createSession(host, home, store, hooks) {
     stopped = true;
     clearInterval(poll);
     clearTimeout(refreshTimer);
+    for (const timer of reloads.values()) clearTimeout(timer);
     chatFeed?.kill();
     messageFeed?.kill();
   }
@@ -552,6 +599,7 @@ export function createSession(host, home, store, hooks) {
     markUnread,
     viewing,
     send,
+    toggleReaction,
     createAgentAccount,
     agentAccount,
     hasAccount,

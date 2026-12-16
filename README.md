@@ -54,6 +54,11 @@ dev/strfry.conf        that relay's config
   **Forward message…**, which sends a quote to another encrypted chat and never
   to a Buzz channel. Where Buzz doesn't show its toolbar on these rows (seen on
   Buzz 1.0.6), the plugin draws the same toolbar and menu itself.
+- **Reactions and replies**, through wn like the messages: **Add reaction** in
+  the toolbar opens an emoji picker; reactions show as chips under the message
+  with a count, and choosing a chip adds or removes yours. **Reply** puts the
+  message above the composer, and replies show the message they answer above
+  them (choose it to scroll there).
 - **Notifications**: new encrypted messages and invites show as OS
   notifications (title only, never message text) under Buzz's notification
   settings, as **Encrypted messages**. Muted chats stay quiet. Unread messages
@@ -222,8 +227,8 @@ then get five tools:
 | --- | --- |
 | `marmot_chats_list` | The agent's own Marmot ID, its chats and its pending invitations |
 | `marmot_chat_accept` | Accepts one of its invitations |
-| `marmot_chat_read` | The latest messages of one of its chats (up to 200) |
-| `marmot_chat_send` | Sends a text message to one of its chats |
+| `marmot_chat_read` | The latest messages of one of its chats (up to 200), each reply with the `reply_to` id of its parent |
+| `marmot_chat_send` | Sends a text message to one of its chats, optionally as a reply (`reply_to`) |
 | `marmot_wake_status` | How the plugin last checked the agent's chats to wake it (below), without message text |
 
 With the setting on, the plugin also wakes an agent that runs on this device
@@ -302,10 +307,12 @@ file readable only by you inside its home, for machines with no keyring;
 
 ## Known limitations
 
-- Text only: no attachments, reactions, edits, deletions, replies or mentions
-  (formatting is sent as typed). Buzz's own react/edit/delete actions are off
-  in encrypted chats, and its Copy link and Forward need a Buzz message link,
-  so they show disabled.
+- Text, reactions and replies only: no attachments, edits, deletions or
+  mentions (formatting is sent as typed). Buzz's own react/edit/delete actions
+  are off in encrypted chats, and its Copy link and Forward need a Buzz message
+  link, so they show disabled. The reaction picker is the plugin's own short
+  list (Buzz's picker isn't offered to plugins), and replies show as a quote
+  above the message rather than as a Buzz thread.
 - The plugin's items in a message's "…" menu, and its own toolbar where Buzz
   shows none, copy Buzz's markup rather than use its components, which plugins
   can't reach: hover, arrow keys and closing are handled by the plugin and may
