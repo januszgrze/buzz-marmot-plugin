@@ -13,8 +13,9 @@ and tell me only where a step says to ask me.
 
 Rules
 - Don't use sudo without asking me first, and tell me the exact command.
-- Never print, copy or move private keys. Don't set WN_SECRET_STORE=file and
-  don't create key files: the plugin keeps my key in the system keychain.
+- Never print, copy or move private keys. My own Marmot key stays in the
+  system keychain, where the plugin puts it: don't set WN_SECRET_STORE=file
+  for it or write it to a file.
 - Don't modify Buzz or its data folders. The plugin installs through Buzz's
   own install dialog, which I confirm.
 - Don't send any test message to my real chats.
@@ -96,5 +97,8 @@ Rules
 ````
 
 To also give that agent its own encrypted identity (so it can message you and
-others without Buzz), add: "Then run `sh ~/buzz-marmot-plugin/scripts/marmot-agent.sh setup`
-and tell me the npub it prints." See [Agents](../README.md#agents).
+others without Buzz), add: "Then create a separate Marmot account for yourself:
+run `sh ~/buzz-marmot-plugin/scripts/marmot-agent.sh setup` and tell me the
+npub it prints. That account is yours, not mine, and its key is kept in a file
+under `~/.marmot-agent`; the keychain rule above is about my key only." See
+[Agents](../README.md#agents).

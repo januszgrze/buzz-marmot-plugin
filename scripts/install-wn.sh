@@ -23,6 +23,10 @@ case "$os" in
   *) die "unsupported system $os (macOS and Linux only)" ;;
 esac
 
+# macOS ships cc and git as stubs that only prompt to install the tools.
+if [ "$os" = Darwin ] && ! xcode-select -p >/dev/null 2>&1; then
+  die "the Xcode command line tools are missing. Install them: xcode-select --install"
+fi
 missing=""
 for tool in git curl cc make perl; do
   command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"

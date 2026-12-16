@@ -581,7 +581,7 @@ function createAgentTools(env) {
       throw new Error(
         "Encrypted chats are closed to agents. Your owner can allow it in Settings → Plugins → Encrypted chats."
       );
-    if (client?.owner && client.owner !== viewer()) throw new Error("Encrypted chats belong to another Buzz identity.");
+    if (client?.owner !== viewer()) throw new Error("Encrypted chats belong to another Buzz identity.");
     const state = store.get();
     if (state.phase !== "ready" || !env.session)
       throw new Error(`Encrypted chats are not ready: ${state.error?.message ?? (state.step || "starting")}`);

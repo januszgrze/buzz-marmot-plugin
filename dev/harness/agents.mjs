@@ -1,7 +1,8 @@
 // Agent tools: closed until the owner allows them in Settings, then list,
 // read and send in an encrypted chat as the owner's Marmot account.
 import { PEER_BUZZ, VIEWER, log } from "./config.mjs";
-import { agentTools } from "./buzz.mjs";
+import { agentTools, kit } from "./buzz.mjs";
+import { h } from "./dom.mjs";
 import { click, waitFor } from "./assert.mjs";
 import { peer } from "./wn.mjs";
 
@@ -31,6 +32,25 @@ export async function checkAgentTools(peerGroup) {
   click(toggle);
   await waitFor("the agents setting to turn on", () => document.querySelector("#settings input[type=checkbox]").checked, 5_000);
 
+  // The same setting drawn with Buzz's own settings rows and Switch.
+  const row = (props) => h("div", null, props.title, props.subtitle, props.trailing);
+  const hostRows = {
+    SettingsGroup: (props) => h("div", null, props.children),
+    PreferenceRow: row,
+    Switch: (props) =>
+      h("button", { type: "button", role: "switch", "aria-label": props["aria-label"], "aria-checked": String(!!props.checked), onClick: () => props.onCheckedChange(!props.checked) }),
+  };
+  Object.assign(kit, hostRows);
+  click(document.querySelector("#settings input[type=checkbox]"));
+  const hostSwitch = () => document.querySelector('#settings [role=switch][aria-label="Let my agents use encrypted chats"]');
+  await waitFor("Buzz's Switch for the agents setting, off", () => hostSwitch()?.getAttribute("aria-checked") === "false", 5_000);
+  await refused("a call after the owner turned agents off", () => call("marmot_chats_list"));
+  click(hostSwitch());
+  await waitFor("Buzz's Switch to turn on", () => hostSwitch()?.getAttribute("aria-checked") === "true", 5_000);
+  for (const name of Object.keys(hostRows)) delete kit[name];
+
+  const unowned = await refused("an agent with no owner", () => call("marmot_chats_list", {}, { owner: undefined }));
+  if (!/another Buzz identity/.test(unowned)) throw new Error(`unowned: ${unowned}`);
   const stranger = await refused("another owner's agent", () => call("marmot_chats_list", {}, { owner: PEER_BUZZ }));
   if (!/another Buzz identity/.test(stranger)) throw new Error(`stranger: ${stranger}`);
 

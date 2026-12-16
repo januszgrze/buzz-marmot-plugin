@@ -58,7 +58,7 @@ function Dialog(props) {
     ? h("div", { role: "dialog", "aria-label": props.title }, h("h2", null, props.title), props.children, props.actions)
     : null;
 }
-const kit = {
+export const kit = {
   menuItemKinds: true,
   Menu,
   Dialog,
